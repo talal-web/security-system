@@ -6,8 +6,7 @@ import {
   Bell,
   CalendarClock,
   CheckCheck,
-  CheckCircle2,
-  ReceiptText,
+  Megaphone,
   WalletCards,
 } from "lucide-react";
 
@@ -50,7 +49,7 @@ const timeAgo = (iso: string) => {
 
 /**
  * Two sources:
- * - Activity from the server (invoice issued / paid), read state per user.
+ * - Notifications written by developers, read state per user.
  * - Live workspace data (attendance missing, payroll awaiting action).
  */
 export default function NotificationsMenu() {
@@ -59,8 +58,8 @@ export default function NotificationsMenu() {
     useWorkspaceInsights();
 
   const role = useMe().data?.user?.role;
-  const hasActivityFeed = role === "admin" || role === "developer";
-  const activity = useNotifications(hasActivityFeed);
+  // Every signed-in role can receive notifications.
+  const activity = useNotifications(Boolean(role));
   const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
 
@@ -157,51 +156,53 @@ export default function NotificationsMenu() {
           ) : (
             <ul className="max-h-[70vh] divide-y divide-slate-100 overflow-y-auto">
               {activityItems.map((item) => {
-                const Icon = item.type === "invoice.paid" ? CheckCircle2 : ReceiptText;
+                const body = (
+                  <>
+                    <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
+                      <Megaphone className="size-4" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-2 text-sm font-medium text-slate-900">
+                        {item.title}
+                        {!item.isRead && (
+                          <span className="size-1.5 rounded-full bg-blue-500" aria-label="Unread" />
+                        )}
+                      </span>
+                      <span className="mt-0.5 block whitespace-pre-line text-xs text-slate-500">
+                        {item.message}
+                      </span>
+                      <span className="mt-1 block text-[11px] text-slate-400">
+                        {timeAgo(item.createdAt)}
+                      </span>
+                    </span>
+                  </>
+                );
+                const rowClass = cn(
+                  "flex w-full gap-3 px-4 py-3 text-left transition hover:bg-slate-50",
+                  !item.isRead && "bg-blue-50/40",
+                );
+                const handleRead = () => {
+                  if (!item.isRead) markRead.mutate(item._id);
+                };
+
                 return (
                   <li key={item._id}>
-                    <Popover.Close asChild>
-                      <Link
-                        href={getAreaAwareHref(
-                          item.href ||
-                            (item.refModel === "Invoice"
-                              ? `/invoice/${item.refId}`
-                              : "/"),
-                        )}
-                        onClick={() => {
-                          if (!item.isRead) markRead.mutate(item._id);
-                        }}
-                        className={cn(
-                          "flex w-full gap-3 px-4 py-3 text-left transition hover:bg-slate-50",
-                          !item.isRead && "bg-blue-50/40",
-                        )}
-                      >
-                      <span
-                        className={cn(
-                          "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg",
-                          item.type === "invoice.paid"
-                            ? "bg-emerald-50 text-emerald-600"
-                            : "bg-blue-50 text-blue-600",
-                        )}
-                      >
-                        <Icon className="size-4" />
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2 text-sm font-medium text-slate-900">
-                          {item.title}
-                          {!item.isRead && (
-                            <span className="size-1.5 rounded-full bg-blue-500" aria-label="Unread" />
-                          )}
-                        </span>
-                        <span className="mt-0.5 block text-xs text-slate-500">
-                          {item.message}
-                        </span>
-                        <span className="mt-1 block text-[11px] text-slate-400">
-                          {timeAgo(item.createdAt)}
-                        </span>
-                      </span>
-                      </Link>
-                    </Popover.Close>
+                    {item.href ? (
+                      <Popover.Close asChild>
+                        <Link
+                          href={getAreaAwareHref(item.href)}
+                          onClick={handleRead}
+                          className={rowClass}
+                        >
+                          {body}
+                        </Link>
+                      </Popover.Close>
+                    ) : (
+                      // No link: clicking just marks it as read.
+                      <button type="button" onClick={handleRead} className={rowClass}>
+                        {body}
+                      </button>
+                    )}
                   </li>
                 );
               })}

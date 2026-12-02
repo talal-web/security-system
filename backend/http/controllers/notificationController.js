@@ -1,6 +1,10 @@
 // backend/http/controllers/notificationController.js
 
 import {
+  createNotification,
+  updateNotification,
+  deleteNotification,
+  listManagedNotifications,
   listNotificationsForUser,
   markNotificationRead,
   markAllNotificationsRead,
@@ -8,7 +12,7 @@ import {
 
 /**
  * GET /api/notifications
- * Returns notifications addressed to the caller's role.
+ * Active notifications addressed to the caller's role (developers see all).
  */
 export const getNotifications = async (req, res) => {
   const result = await listNotificationsForUser({
@@ -19,6 +23,65 @@ export const getNotifications = async (req, res) => {
   res.status(200).json({
     success: true,
     ...result,
+  });
+};
+
+/**
+ * GET /api/notifications/manage   (developer)
+ */
+export const getManagedNotifications = async (req, res) => {
+  const data = await listManagedNotifications();
+
+  res.status(200).json({
+    success: true,
+    count: data.length,
+    data,
+  });
+};
+
+/**
+ * POST /api/notifications   (developer)
+ */
+export const createNotificationHandler = async (req, res) => {
+  // Body is validated and normalized by createNotificationSchema.
+  const notification = await createNotification({
+    ...req.body,
+    userId: req.user.id,
+  });
+
+  res.status(201).json({
+    success: true,
+    message: "Notification created",
+    data: notification,
+  });
+};
+
+/**
+ * PATCH /api/notifications/:id   (developer)
+ */
+export const updateNotificationHandler = async (req, res) => {
+  const notification = await updateNotification({
+    id: req.params.id,
+    userId: req.user.id,
+    changes: req.body,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Notification updated",
+    data: notification,
+  });
+};
+
+/**
+ * DELETE /api/notifications/:id   (developer)
+ */
+export const deleteNotificationHandler = async (req, res) => {
+  await deleteNotification(req.params.id);
+
+  res.status(200).json({
+    success: true,
+    message: "Notification deleted",
   });
 };
 

@@ -1,7 +1,6 @@
 // backend/src/services/invoice/InvoiceService.js
 //
 // Client invoices (money in). Developers create invoices and confirm payment.
-// Admins are notified when an invoice is issued and when it is paid.
 
 import mongoose from "mongoose";
 
@@ -11,10 +10,6 @@ import {
   runInTransaction,
   recordInvoiceIncome,
 } from "../bank/BankService.js";
-import {
-  notifyRole,
-  removeNotificationsForRef,
-} from "../notification/NotificationService.js";
 
 const INVOICE_FIELDS = [
   "invoiceNumber",
@@ -34,7 +29,7 @@ const INVOICE_FIELDS = [
 ];
 
 /**
- * Save a new invoice in the pending state and notify admins.
+ * Save a new invoice in the pending state.
  * Field shapes are validated by createInvoiceSchema.
  */
 export async function createInvoice({ data, userId }) {
@@ -43,24 +38,11 @@ export async function createInvoice({ data, userId }) {
     payload[field] = data[field];
   }
 
-  const invoice = await Invoice.create({
+  return Invoice.create({
     ...payload,
     status: "pending",
     createdBy: userId,
   });
-
-  await notifyRole({
-    recipientRole: "admin",
-    type: "invoice.issued",
-    title: "Service fee pending",
-    message: `${invoice.clientName} owes ${formatAmount(invoice.amount)} for invoice ${invoice.invoiceNumber}. Payment is pending.`,
-    href: invoiceHref(invoice._id),
-    refModel: "Invoice",
-    refId: invoice._id,
-    createdBy: userId,
-  });
-
-  return invoice;
 }
 
 export async function listInvoices({ status } = {}) {
@@ -133,33 +115,5 @@ export async function confirmInvoicePayment({
     return paid;
   });
 
-  // The "awaiting payment" notice is stale now, so it is removed for every admin.
-  await removeNotificationsForRef({
-    refModel: "Invoice",
-    refId: invoice._id,
-    type: "invoice.issued",
-  });
-
-  await notifyRole({
-    recipientRole: "admin",
-    type: "invoice.paid",
-    title: "Service fee received",
-    message: `${invoice.clientName} paid ${formatAmount(invoice.amount)} for invoice ${invoice.invoiceNumber}.`,
-    href: invoiceHref(invoice._id),
-    refModel: "Invoice",
-    refId: invoice._id,
-    createdBy: userId,
-  });
-
   return invoice;
-}
-
-// Currency is not stored on invoices, so messages show the bare amount.
-function formatAmount(amount) {
-  return Number(amount).toLocaleString("en-US");
-}
-
-// Admins open invoices on the read-only page /invoice/:id.
-function invoiceHref(id) {
-  return `/invoice/${id}`;
 }

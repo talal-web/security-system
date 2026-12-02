@@ -13,7 +13,9 @@
     "backup:verify": "node bin/backup.js verify",
     "backup:prune": "node bin/backup.js prune",
     "restore": "node bin/backup.js restore",
-    "backup:decrypt": "node bin/backup.js decrypt"
+    "backup:decrypt": "node bin/backup.js decrypt",
+    "migrate:attendance-date": "node scripts/migrations/move-attendance-date.js",
+    "copy:attendance-date": "node scripts/migrations/move-attendance-date.js --mode copy"
   },
   "keywords": [],
   "author": "",

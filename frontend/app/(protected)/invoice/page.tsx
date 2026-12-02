@@ -36,9 +36,7 @@ export default function InvoicePage() {
     saveMutation.mutate(invoice, {
       onSuccess: (saved) => {
         setSavedNumber(saved.invoiceNumber);
-        toast.success(
-          `Invoice ${saved.invoiceNumber} saved. Admins have been notified.`,
-        );
+        toast.success(`Invoice ${saved.invoiceNumber} saved.`);
       },
       onError: (cause) => toast.error(cause.message),
     });

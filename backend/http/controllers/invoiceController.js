@@ -44,7 +44,7 @@ export const createInvoiceHandler = async (req, res) => {
 
   res.status(201).json({
     success: true,
-    message: "Invoice saved and admins notified",
+    message: "Invoice saved",
     data: invoice,
   });
 };
@@ -65,7 +65,7 @@ export const confirmPayment = async (req, res) => {
 
   res.status(200).json({
     success: true,
-    message: "Payment confirmed and admins notified",
+    message: "Payment confirmed",
     data: invoice,
   });
 };

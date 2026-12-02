@@ -11,6 +11,7 @@ import {
   LayoutDashboard,
   Map,
   MapPin,
+  Megaphone,
   ReceiptText,
   UserCog,
   UserPlus,
@@ -175,6 +176,13 @@ export const navGroups: NavGroup[] = [
     label: "Administration",
     items: [
       {
+        label: "Notifications",
+        href: "/notifications",
+        icon: Megaphone,
+        roles: ["developer"],
+        keywords: "announcements messages alerts broadcast",
+      },
+      {
         label: "Users",
         href: "/users",
         icon: UserCog,
@@ -262,6 +270,7 @@ export const segmentLabels: Record<string, string> = {
   fines: "Fines",
   salary: "Salary",
   invoice: "Invoice",
+  notifications: "Notifications",
   users: "Users",
   create: "Create",
   edit: "Edit",
