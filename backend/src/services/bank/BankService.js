@@ -1,28 +1,40 @@
 // backend/src/services/bank/BankService.js
 //
-// The admin's bank account: manual entries, balance rules, monthly and yearly
-// reports, and the automatic entries created when invoices and payroll are paid.
+// The admin's bank account: manual entries, per-month balances, the monthly
+// "expected receipts" list, monthly and yearly reports, and the automatic
+// entries created when payroll and advances are paid.
 //
 // Business rules (confirmed):
-//  - Outflows that would take the balance below zero are blocked.
+//  - Each month stands alone. It opens at 0 unless the admin enters an opening
+//    amount for it. Nothing is carried over automatically.
+//  - Outflows that would take a month's balance below zero are blocked.
+//    Savings also reset each month: you cannot withdraw more than that month's
+//    deposits.
 //  - Entries can be changed in any month; every change is audit-logged.
-//  - Paid invoices create income; paid payroll creates salary outflows.
+//  - Paid payroll creates salary outflows. The bank is independent of invoices:
+//    marking an invoice paid does not touch it.
+//  - Each month has a list of expected receipts. Received money is recorded
+//    against a row (partial and over-receipt allowed) and goes into the bank
+//    month the admin chooses. Unreceived money stays on its row's month.
 //  - One account for the whole company.
 //
-// Balances are never stored. They are always derived from live entries, so
-// correcting one entry corrects every later month automatically.
+// Balances are never stored. They are derived from live entries plus the
+// month's opening amount.
 
 import mongoose from "mongoose";
 
 import BankAccount from "../../models/BankAccount.js";
+import BankMonth from "../../models/BankMonth.js";
 import BankEntry, { BANK_ENTRY_KINDS } from "../../models/BankEntry.js";
 import BankAuditLog from "../../models/BankAuditLog.js";
+import ExpectedReceipt from "../../models/ExpectedReceipt.js";
 import ApiError from "../../utils/ApiError.js";
 
 const DEFAULT_ACCOUNT_NAME = "Company bank account";
 const EMPLOYEE_KINDS = ["advance", "salary"];
+const TRANSFER_KINDS = ["transfer_out", "transfer_in"];
 const OUTFLOW_KINDS = ["rent", "expense", "advance", "salary"];
-const SAVINGS_KINDS = ["savings_deposit", "savings_withdrawal"];
+const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 // ============================================================================
 // MONEY AND DATE HELPERS
@@ -40,17 +52,17 @@ const formatMoney = (cents) =>
 
 const isoDay = (date) => new Date(date).toISOString().slice(0, 10);
 
-// Month boundaries in UTC. `month` is 1-based.
-const startOfMonthUtc = (year, month) => new Date(Date.UTC(year, month - 1, 1));
-const startOfNextMonthUtc = (year, month) => new Date(Date.UTC(year, month, 1));
+/** "YYYY-MM" of a date, in UTC. Matches how BankEntry derives its month. */
+export const monthOfDate = (date) => new Date(date).toISOString().slice(0, 7);
 
-const firstOfCurrentMonthUtc = () => {
-  const now = new Date();
-  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-};
+export const monthKey = (year, month) =>
+  `${year}-${String(month).padStart(2, "0")}`;
 
-// Opening dates must be the first day of a month, so monthly reports chain cleanly.
-const isFirstOfMonthUtc = (date) => new Date(date).getUTCDate() === 1;
+function assertMonthKey(month) {
+  if (typeof month !== "string" || !MONTH_RE.test(month)) {
+    throw new ApiError(400, "Month must be in YYYY-MM format");
+  }
+}
 
 // ============================================================================
 // TRANSACTIONS AND AUDIT
@@ -102,17 +114,21 @@ const snapshotEntry = (entry) => ({
   direction: entry.direction,
   amount: entry.amount,
   entryDate: entry.entryDate,
+  month: entry.month,
   category: entry.category,
   description: entry.description,
   employee: entry.employee ?? null,
   source: entry.source ?? null,
+  expectedReceipt: entry.expectedReceipt ?? null,
   deletedAt: entry.deletedAt ?? null,
 });
 
-const snapshotAccount = (account) => ({
-  name: account.name,
-  openingBalance: account.openingBalance,
-  openingDate: account.openingDate,
+const snapshotExpected = (row) => ({
+  month: row.month,
+  title: row.title,
+  amount: row.amount,
+  note: row.note,
+  deletedAt: row.deletedAt ?? null,
 });
 
 // ============================================================================
@@ -120,8 +136,8 @@ const snapshotAccount = (account) => ({
 // ============================================================================
 
 /**
- * Return the company's bank account, creating it with a zero balance on first
- * use. The admin sets the real opening balance afterwards via updateAccount.
+ * Return the company's bank account, creating it on first use. The account
+ * only holds a name now; opening amounts live on BankMonth.
  */
 export async function ensureAccount(userId, session) {
   const query = BankAccount.findOne({ isActive: true }).sort({ createdAt: 1 });
@@ -135,7 +151,7 @@ export async function ensureAccount(userId, session) {
       {
         name: DEFAULT_ACCOUNT_NAME,
         openingBalance: 0,
-        openingDate: firstOfCurrentMonthUtc(),
+        openingDate: new Date(),
         createdBy: userId,
       },
     ],
@@ -145,34 +161,43 @@ export async function ensureAccount(userId, session) {
   return created;
 }
 
-/**
- * Sum entries by direction ("in" / "out"). Returns cents.
- */
-async function totalsByDirection(match, session) {
-  const pipeline = [
-    { $match: match },
-    { $group: { _id: "$direction", total: { $sum: "$amount" } } },
-  ];
-  const aggregation = BankEntry.aggregate(pipeline);
-  if (session) aggregation.session(session);
+export async function updateAccount({ data, userId }) {
+  return runInTransaction(async (session) => {
+    const account = await ensureAccount(userId, session);
+    const before = { name: account.name };
 
-  const rows = await aggregation;
-  const totals = { in: 0, out: 0 };
-  for (const row of rows) {
-    totals[row._id] = toCents(row.total);
-  }
-  return totals;
+    if (data.name !== undefined) account.name = data.name;
+    account.updatedBy = userId;
+    await account.save({ session });
+
+    await writeAudit({
+      entityType: "BankAccount",
+      entityId: account._id,
+      action: "update",
+      before,
+      after: { name: account.name },
+      userId,
+      session,
+    });
+
+    return account;
+  });
 }
 
-/**
- * Sum entries by kind. Returns cents for every known kind (zero if absent).
- */
+// ============================================================================
+// MONTH TOTALS AND OVERDRAFT CHECK
+// ============================================================================
+
+function liveEntryMatch(account, extra = {}) {
+  return { account: account._id, deletedAt: null, ...extra };
+}
+
+/** Sum entries by kind. Returns cents for every known kind (zero if absent). */
 async function totalsByKind(match, session) {
-  const pipeline = [
+  const aggregation = BankEntry.aggregate([
     { $match: match },
     { $group: { _id: "$kind", total: { $sum: "$amount" } } },
-  ];
-  const aggregation = BankEntry.aggregate(pipeline);
+  ]);
   if (session) aggregation.session(session);
 
   const rows = await aggregation;
@@ -185,169 +210,179 @@ async function totalsByKind(match, session) {
   return totals;
 }
 
-function liveEntryMatch(account, extra = {}) {
-  return {
-    account: account._id,
-    deletedAt: null,
-    entryDate: { $gte: account.openingDate },
-    ...extra,
-  };
+/** Opening amount of a month in cents. A month with no record opens at 0. */
+async function monthOpeningCents(account, month, session) {
+  const doc = await BankMonth.findOne({ account: account._id, month })
+    .session(session ?? null)
+    .lean();
+  return doc ? toCents(doc.openingBalance) : 0;
 }
 
-async function currentBalanceCents(account, session) {
-  const totals = await totalsByDirection(liveEntryMatch(account), session);
-  return toCents(account.openingBalance) + totals.in - totals.out;
+// Balance of a month = opening + income + savings withdrawn + moved in
+//   - outflows - savings deposited - moved out.
+function monthClosingCents(opening, kinds) {
+  const outflows = OUTFLOW_KINDS.reduce((sum, k) => sum + kinds[k], 0);
+  return (
+    opening +
+    kinds.income +
+    kinds.savings_withdrawal +
+    kinds.transfer_in -
+    outflows -
+    kinds.savings_deposit -
+    kinds.transfer_out
+  );
 }
 
 /**
- * Throw if the account would go below zero at any point from the opening date
- * onward, after the proposed change is applied.
+ * Throw if any of the given months would go below zero at any point after the
+ * proposed change is applied.
  *
- * The check replays every live entry in date order (money in before money out
- * on the same date), so a back-dated entry cannot silently overdraw a later
- * month. Pass `proposed` for a create or update, and `excludeEntryId` for an
- * entry that is being replaced or deleted.
+ * Each month is replayed on its own, from its opening amount, in date order
+ * (money in before money out on the same date). Savings are checked the same
+ * way: a month cannot withdraw more than it deposited.
+ *
+ * Pass `proposed` for a create or update, and `excludeEntryId` for an entry
+ * that is being replaced or deleted. `months` lists every month the change
+ * touches (an edit that moves an entry touches both the old and new month).
  */
 async function assertNoOverdraft({
   account,
   session,
+  months,
   excludeEntryId = null,
   proposed = null,
 }) {
-  const query = BankEntry.find(liveEntryMatch(account)).select(
-    "_id direction amount entryDate",
-  );
-  if (session) query.session(session);
+  for (const month of new Set(months)) {
+    const query = BankEntry.find(liveEntryMatch(account, { month })).select(
+      "_id kind direction amount entryDate",
+    );
+    if (session) query.session(session);
 
-  const entries = await query.lean();
+    const entries = await query.lean();
 
-  const events = entries
-    .filter((entry) => !excludeEntryId || String(entry._id) !== String(excludeEntryId))
-    .map((entry) => ({
-      id: String(entry._id),
-      kind: entry.kind,
-      direction: entry.direction,
-      cents: toCents(entry.amount),
-      date: new Date(entry.entryDate),
-    }));
+    const events = entries
+      .filter(
+        (entry) => !excludeEntryId || String(entry._id) !== String(excludeEntryId),
+      )
+      .map((entry) => ({
+        id: String(entry._id),
+        kind: entry.kind,
+        direction: entry.direction,
+        cents: toCents(entry.amount),
+        date: new Date(entry.entryDate),
+      }));
 
-  if (proposed) {
-    events.push({
-      id: "proposed",
-      kind: proposed.kind,
-      direction: BANK_ENTRY_KINDS[proposed.kind],
-      cents: toCents(proposed.amount),
-      date: new Date(proposed.entryDate),
-    });
-  }
-
-  events.sort((a, b) => {
-    if (a.date - b.date !== 0) return a.date - b.date;
-    if (a.direction !== b.direction) return a.direction === "in" ? -1 : 1;
-    return a.id.localeCompare(b.id);
-  });
-
-  let running = toCents(account.openingBalance);
-  if (running < 0) {
-    throw new ApiError(400, "Opening balance cannot be negative");
-  }
-
-  // Savings is tracked alongside the bank: you cannot take out more than you saved.
-  let saved = 0;
-
-  for (const event of events) {
-    running += event.direction === "in" ? event.cents : -event.cents;
-
-    if (event.kind === "savings_deposit") saved += event.cents;
-    if (event.kind === "savings_withdrawal") saved -= event.cents;
-
-    if (running < 0) {
-      throw new ApiError(
-        400,
-        `Insufficient bank balance. This would leave the account at ${formatMoney(running)} on ${isoDay(event.date)}.`,
-      );
+    if (proposed && proposed.month === month) {
+      events.push({
+        id: "proposed",
+        kind: proposed.kind,
+        direction: BANK_ENTRY_KINDS[proposed.kind],
+        cents: toCents(proposed.amount),
+        date: new Date(proposed.entryDate),
+      });
     }
 
-    if (saved < 0) {
-      throw new ApiError(
-        400,
-        `Not enough saved. This withdrawal would take savings below zero on ${isoDay(event.date)}.`,
-      );
+    events.sort((a, b) => {
+      if (a.date - b.date !== 0) return a.date - b.date;
+      if (a.direction !== b.direction) return a.direction === "in" ? -1 : 1;
+      return a.id.localeCompare(b.id);
+    });
+
+    let running = await monthOpeningCents(account, month, session);
+    let saved = 0;
+
+    for (const event of events) {
+      running += event.direction === "in" ? event.cents : -event.cents;
+
+      if (event.kind === "savings_deposit") saved += event.cents;
+      if (event.kind === "savings_withdrawal") saved -= event.cents;
+
+      if (running < 0) {
+        throw new ApiError(
+          400,
+          `Insufficient bank balance for ${month}. This would leave the month at ${formatMoney(running)} on ${isoDay(event.date)}.`,
+        );
+      }
+
+      if (saved < 0) {
+        throw new ApiError(
+          400,
+          `Not enough saved in ${month}. This withdrawal would take that month's savings below zero on ${isoDay(event.date)}.`,
+        );
+      }
     }
   }
 }
 
-export async function getAccountSummary({ userId }) {
+/**
+ * Summary for the header: the account name plus the balance of the current
+ * month (or of the month asked for).
+ */
+export async function getAccountSummary({ userId, month }) {
   const account = await ensureAccount(userId);
-  const balance = await currentBalanceCents(account);
+  const key = month ?? monthOfDate(new Date());
+  assertMonthKey(key);
 
-  const savings = await totalsByKind(liveEntryMatch(account, { kind: { $in: SAVINGS_KINDS } }));
+  const [opening, kinds] = await Promise.all([
+    monthOpeningCents(account, key),
+    totalsByKind(liveEntryMatch(account, { month: key })),
+  ]);
 
   return {
     id: account._id,
     name: account.name,
-    openingBalance: account.openingBalance,
-    openingDate: account.openingDate,
-    currentBalance: fromCents(balance),
-    savingsBalance: fromCents(
-      savings.savings_deposit - savings.savings_withdrawal,
-    ),
+    month: key,
+    openingBalance: fromCents(opening),
+    currentBalance: fromCents(monthClosingCents(opening, kinds)),
+    savingsBalance: fromCents(kinds.savings_deposit - kinds.savings_withdrawal),
   };
 }
 
 /**
- * Update the account name, opening balance, or opening date.
- * The opening date is locked once any entry exists, because moving it would
- * silently reinterpret every existing entry.
+ * Set the opening amount of one month. Allowed at any time, including after
+ * the month has entries: the month is re-checked and the change is rejected if
+ * it would make existing spending invalid.
  */
-export async function updateAccount({ data, userId }) {
+export async function setMonthOpening({ year, month, openingBalance, userId }) {
+  const key = monthKey(year, month);
+
   return runInTransaction(async (session) => {
     const account = await ensureAccount(userId, session);
-    const before = snapshotAccount(account);
 
-    if (data.openingDate !== undefined) {
-      const newDate = new Date(data.openingDate);
-      if (newDate.getTime() !== new Date(account.openingDate).getTime()) {
-        const hasEntries = await BankEntry.exists({
-          account: account._id,
-          deletedAt: null,
-        }).session(session);
+    let doc = await BankMonth.findOne({ account: account._id, month: key }).session(
+      session,
+    );
+    const before = doc
+      ? { month: key, openingBalance: doc.openingBalance }
+      : { month: key, openingBalance: 0 };
 
-        if (hasEntries) {
-          throw new ApiError(
-            400,
-            "Opening date is locked because entries already exist",
-          );
-        }
-        if (!isFirstOfMonthUtc(newDate)) {
-          throw new ApiError(400, "Opening date must be the first day of a month");
-        }
-        account.openingDate = newDate;
-      }
+    if (doc) {
+      doc.openingBalance = openingBalance;
+      doc.updatedBy = userId;
+    } else {
+      doc = new BankMonth({
+        account: account._id,
+        month: key,
+        openingBalance,
+        createdBy: userId,
+      });
     }
 
-    if (data.name !== undefined) account.name = data.name;
-    if (data.openingBalance !== undefined) {
-      account.openingBalance = data.openingBalance;
-    }
-    account.updatedBy = userId;
-
-    // A new opening balance changes every later balance, so re-check the timeline.
-    await assertNoOverdraft({ account, session });
-
-    await account.save({ session });
+    const isNew = doc.isNew;
+    await doc.save({ session });
+    await assertNoOverdraft({ account, session, months: [key] });
 
     await writeAudit({
-      entityType: "BankAccount",
-      entityId: account._id,
-      action: "update",
+      entityType: "BankMonth",
+      entityId: doc._id,
+      action: isNew ? "create" : "update",
       before,
-      after: snapshotAccount(account),
+      after: { month: key, openingBalance: doc.openingBalance },
       userId,
       session,
     });
 
-    return account;
+    return doc;
   });
 }
 
@@ -355,21 +390,18 @@ export async function updateAccount({ data, userId }) {
 // ENTRIES
 // ============================================================================
 
-function assertInAccountWindow(account, entryDate) {
-  if (new Date(entryDate) < new Date(account.openingDate)) {
-    throw new ApiError(
-      400,
-      `Entries cannot be dated before the bank account opening date (${isoDay(account.openingDate)})`,
-    );
-  }
-}
-
 // Advances and salaries are created only by the Advances and Payroll flows.
 function assertManualKind(kind) {
   if (EMPLOYEE_KINDS.includes(kind)) {
     throw new ApiError(
       400,
       "Advances and salaries are recorded from the Advances and Payroll pages, not here",
+    );
+  }
+  if (TRANSFER_KINDS.includes(kind)) {
+    throw new ApiError(
+      400,
+      "Moving money between months is done with the Move balance action",
     );
   }
 }
@@ -384,25 +416,45 @@ async function findLiveEntry(id, session) {
     throw new ApiError(404, "Bank entry not found");
   }
 
+  if (entry.source?.kind === "Transfer") {
+    throw new ApiError(
+      400,
+      "This entry is part of a balance moved between months. Undo the move instead of changing one side",
+    );
+  }
+
   if (entry.source?.kind) {
     throw new ApiError(
       400,
-      "Entries created from invoices or payroll are managed from their source record and cannot be changed here",
+      "Entries created from payroll or advances are managed from their source record and cannot be changed here",
     );
   }
 
   return entry;
 }
 
+async function findLiveExpected(id, session) {
+  if (!mongoose.isValidObjectId(id)) {
+    throw new ApiError(400, "Invalid expected receipt ID");
+  }
+
+  const row = await ExpectedReceipt.findOne({ _id: id, deletedAt: null }).session(
+    session,
+  );
+  if (!row) {
+    throw new ApiError(404, "Expected receipt not found");
+  }
+  return row;
+}
+
 /**
  * Record a manual entry: income received, or an outflow such as rent,
- * an expense, an advance, a salary paid in cash, or a savings movement.
+ * an expense, or a savings movement. `month` picks the month's bank and
+ * defaults to the month of the entry date.
  */
 export async function createEntry({ data, userId }) {
   return runInTransaction(async (session) => {
     const account = await ensureAccount(userId, session);
-    assertInAccountWindow(account, data.entryDate);
-
     assertManualKind(data.kind);
 
     const entry = new BankEntry({
@@ -410,13 +462,19 @@ export async function createEntry({ data, userId }) {
       kind: data.kind,
       amount: data.amount,
       entryDate: data.entryDate,
+      month: data.month ?? monthOfDate(data.entryDate),
       category: data.category ?? "",
       description: data.description ?? "",
       createdBy: userId,
     });
 
     await entry.validate();
-    await assertNoOverdraft({ account, session, proposed: entry });
+    await assertNoOverdraft({
+      account,
+      session,
+      months: [entry.month],
+      proposed: entry,
+    });
 
     await entry.save({ session });
 
@@ -438,10 +496,7 @@ export async function updateEntry({ id, data, userId }) {
     const entry = await findLiveEntry(id, session);
     const account = await BankAccount.findById(entry.account).session(session);
     const before = snapshotEntry(entry);
-
-    if (data.entryDate !== undefined) {
-      assertInAccountWindow(account, data.entryDate);
-    }
+    const oldMonth = entry.month;
 
     if (data.kind !== undefined) assertManualKind(data.kind);
     if (EMPLOYEE_KINDS.includes(entry.kind)) {
@@ -450,18 +505,29 @@ export async function updateEntry({ id, data, userId }) {
         "This entry is an advance or salary and must be changed from the Advances or Payroll page",
       );
     }
+    if (entry.expectedReceipt && data.kind !== undefined && data.kind !== "income") {
+      throw new ApiError(
+        400,
+        "This entry is money received against an expected receipt, so it must stay income",
+      );
+    }
 
     if (data.kind !== undefined) entry.kind = data.kind;
     if (data.amount !== undefined) entry.amount = data.amount;
     if (data.entryDate !== undefined) entry.entryDate = data.entryDate;
     if (data.category !== undefined) entry.category = data.category;
     if (data.description !== undefined) entry.description = data.description;
+
+    // The date is only a record. The entry stays in its bank month unless a
+    // month is sent explicitly.
+    if (data.month !== undefined) entry.month = data.month;
     entry.updatedBy = userId;
 
     await entry.validate();
     await assertNoOverdraft({
       account,
       session,
+      months: [oldMonth, entry.month],
       excludeEntryId: entry._id,
       proposed: entry,
     });
@@ -498,6 +564,7 @@ export async function deleteEntry({ id, userId }) {
     await assertNoOverdraft({
       account,
       session,
+      months: [entry.month],
       excludeEntryId: entry._id,
       proposed: null,
     });
@@ -518,56 +585,319 @@ export async function deleteEntry({ id, userId }) {
 }
 
 // ============================================================================
-// AUTOMATIC ENTRIES (called from invoice and payroll flows, inside their transaction)
+// MOVE BALANCE BETWEEN MONTHS
 // ============================================================================
 
+const firstDayOfMonth = (key) => {
+  const [year, month] = key.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, 1));
+};
+
+const lastDayOfMonth = (key) => {
+  const [year, month] = key.split("-").map(Number);
+  return new Date(Date.UTC(year, month, 0));
+};
+
 /**
- * Record a paid invoice as income. Idempotent: a second call for the same
- * invoice returns the existing entry. Payments received before the account's
- * opening date are not recorded, since the account does not track that period.
+ * Move leftover balance from one month to another, as a linked pair:
+ *  - the source month gets a "transfer_out" entry (dated its last day, so it is
+ *    checked against what is really left at the end of the month),
+ *  - the target month gets a "transfer_in" entry (dated its first day, so the
+ *    money is available for the whole month).
+ * Both share source.refId, so they are changed or undone together.
+ * The move is blocked if the source month cannot cover the amount.
  */
-export async function recordInvoiceIncome({ invoice, userId, session }) {
-  const existing = await BankEntry.findOne({
-    "source.kind": "Invoice",
-    "source.refId": invoice._id,
-    deletedAt: null,
-  }).session(session);
-  if (existing) return existing;
+export async function moveBalance({ data, userId }) {
+  assertMonthKey(data.fromMonth);
+  assertMonthKey(data.toMonth);
+  if (data.fromMonth === data.toMonth) {
+    throw new ApiError(400, "Choose two different months");
+  }
 
-  const account = await ensureAccount(userId, session);
-  const entryDate = invoice.paidOn ?? invoice.paidAt ?? new Date();
-  if (new Date(entryDate) < new Date(account.openingDate)) return null;
+  return runInTransaction(async (session) => {
+    const account = await ensureAccount(userId, session);
+    const transferId = new mongoose.Types.ObjectId();
+    const source = { kind: "Transfer", refId: transferId };
+    const note = data.note ? ` - ${data.note}` : "";
 
-  const entry = new BankEntry({
-    account: account._id,
-    kind: "income",
-    amount: invoice.amount,
-    entryDate,
-    category: "Client payment",
-    description: `Invoice ${invoice.invoiceNumber} - ${invoice.clientName}`,
-    source: { kind: "Invoice", refId: invoice._id },
-    createdBy: userId,
+    const out = new BankEntry({
+      account: account._id,
+      kind: "transfer_out",
+      amount: data.amount,
+      entryDate: lastDayOfMonth(data.fromMonth),
+      month: data.fromMonth,
+      category: "Moved balance",
+      description: `Moved to ${data.toMonth}${note}`,
+      source,
+      createdBy: userId,
+    });
+    await out.validate();
+    await assertNoOverdraft({
+      account,
+      session,
+      months: [out.month],
+      proposed: out,
+    });
+    await out.save({ session });
+
+    const incoming = new BankEntry({
+      account: account._id,
+      kind: "transfer_in",
+      amount: data.amount,
+      entryDate: firstDayOfMonth(data.toMonth),
+      month: data.toMonth,
+      category: "Moved balance",
+      description: `Moved from ${data.fromMonth}${note}`,
+      source,
+      createdBy: userId,
+    });
+    await incoming.validate();
+    await incoming.save({ session });
+
+    for (const entry of [out, incoming]) {
+      await writeAudit({
+        entityType: "BankEntry",
+        entityId: entry._id,
+        action: "create",
+        after: snapshotEntry(entry),
+        userId,
+        session,
+      });
+    }
+
+    return { transferId, out, in: incoming };
   });
-
-  await entry.validate();
-  await entry.save({ session });
-
-  await writeAudit({
-    entityType: "BankEntry",
-    entityId: entry._id,
-    action: "create",
-    after: snapshotEntry(entry),
-    userId,
-    session,
-  });
-
-  return entry;
 }
 
 /**
+ * Undo a move: removes both entries together. Blocked if the target month has
+ * already spent the money it received.
+ */
+export async function undoTransfer({ transferId, userId }) {
+  if (!mongoose.isValidObjectId(transferId)) {
+    throw new ApiError(400, "Invalid transfer ID");
+  }
+
+  return runInTransaction(async (session) => {
+    const entries = await BankEntry.find({
+      "source.kind": "Transfer",
+      "source.refId": transferId,
+      deletedAt: null,
+    }).session(session);
+
+    if (entries.length === 0) {
+      throw new ApiError(404, "Transfer not found");
+    }
+
+    const account = await BankAccount.findById(entries[0].account).session(session);
+
+    for (const entry of entries) {
+      const before = snapshotEntry(entry);
+
+      await assertNoOverdraft({
+        account,
+        session,
+        months: [entry.month],
+        excludeEntryId: entry._id,
+        proposed: null,
+      });
+
+      entry.deletedAt = new Date();
+      entry.deletedBy = userId;
+      await entry.save({ session });
+
+      await writeAudit({
+        entityType: "BankEntry",
+        entityId: entry._id,
+        action: "delete",
+        before,
+        userId,
+        session,
+      });
+    }
+
+    return { transferId, removed: entries.length };
+  });
+}
+
+// ============================================================================
+// EXPECTED RECEIPTS (the month's "money I expect to receive" list)
+// ============================================================================
+
+/** Money received per expected row, in cents. Map of rowId -> cents. */
+async function receivedByRow(rowIds, session) {
+  if (rowIds.length === 0) return new Map();
+
+  const aggregation = BankEntry.aggregate([
+    { $match: { deletedAt: null, expectedReceipt: { $in: rowIds } } },
+    { $group: { _id: "$expectedReceipt", total: { $sum: "$amount" } } },
+  ]);
+  if (session) aggregation.session(session);
+
+  const rows = await aggregation;
+  return new Map(rows.map((row) => [String(row._id), toCents(row.total)]));
+}
+
+function describeExpected(row, receivedCents) {
+  const amountCents = toCents(row.amount);
+  const remaining = Math.max(amountCents - receivedCents, 0);
+  const surplus = Math.max(receivedCents - amountCents, 0);
+
+  let status = "pending";
+  if (receivedCents > 0 && remaining > 0) status = "partial";
+  if (receivedCents > 0 && remaining === 0) status = "received";
+
+  return {
+    ...row,
+    received: fromCents(receivedCents),
+    remaining: fromCents(remaining),
+    surplus: fromCents(surplus),
+    status,
+  };
+}
+
+export async function createExpected({ data, userId }) {
+  assertMonthKey(data.month);
+
+  return runInTransaction(async (session) => {
+    const account = await ensureAccount(userId, session);
+
+    const row = new ExpectedReceipt({
+      account: account._id,
+      month: data.month,
+      title: data.title,
+      amount: data.amount,
+      note: data.note ?? "",
+      createdBy: userId,
+    });
+
+    await row.save({ session });
+
+    await writeAudit({
+      entityType: "ExpectedReceipt",
+      entityId: row._id,
+      action: "create",
+      after: snapshotExpected(row),
+      userId,
+      session,
+    });
+
+    return row;
+  });
+}
+
+export async function updateExpected({ id, data, userId }) {
+  return runInTransaction(async (session) => {
+    const row = await findLiveExpected(id, session);
+    const before = snapshotExpected(row);
+
+    if (data.amount !== undefined) {
+      const received = (await receivedByRow([row._id], session)).get(String(row._id)) ?? 0;
+      if (toCents(data.amount) < received) {
+        throw new ApiError(
+          400,
+          `Expected amount cannot be less than the ${formatMoney(received)} already received`,
+        );
+      }
+      row.amount = data.amount;
+    }
+
+    if (data.title !== undefined) row.title = data.title;
+    if (data.note !== undefined) row.note = data.note;
+
+    row.updatedBy = userId;
+    await row.save({ session });
+
+    await writeAudit({
+      entityType: "ExpectedReceipt",
+      entityId: row._id,
+      action: "update",
+      before,
+      after: snapshotExpected(row),
+      userId,
+      session,
+    });
+
+    return row;
+  });
+}
+
+export async function deleteExpected({ id, userId }) {
+  return runInTransaction(async (session) => {
+    const row = await findLiveExpected(id, session);
+
+    const received = (await receivedByRow([row._id], session)).get(String(row._id)) ?? 0;
+    if (received > 0) {
+      throw new ApiError(
+        400,
+        "This expected receipt has money received against it and cannot be deleted",
+      );
+    }
+
+    const before = snapshotExpected(row);
+    row.deletedAt = new Date();
+    row.deletedBy = userId;
+    await row.save({ session });
+
+    await writeAudit({
+      entityType: "ExpectedReceipt",
+      entityId: row._id,
+      action: "delete",
+      before,
+      userId,
+      session,
+    });
+
+    return row;
+  });
+}
+
+/**
+ * Record money received against an expected row. Creates an income entry in
+ * the chosen bank month (default: the row's month). Partial and over-receipt
+ * are both allowed.
+ */
+export async function addReceipt({ id, data, userId }) {
+  return runInTransaction(async (session) => {
+    const row = await findLiveExpected(id, session);
+    const account = await ensureAccount(userId, session);
+
+    const entry = new BankEntry({
+      account: account._id,
+      kind: "income",
+      amount: data.amount,
+      entryDate: data.receivedDate,
+      month: data.month ?? row.month,
+      category: "Expected receipt",
+      description: `Received: ${row.title}`,
+      expectedReceipt: row._id,
+      createdBy: userId,
+    });
+
+    await entry.validate();
+    await entry.save({ session });
+
+    await writeAudit({
+      entityType: "BankEntry",
+      entityId: entry._id,
+      action: "create",
+      after: snapshotEntry(entry),
+      userId,
+      session,
+    });
+
+    return entry;
+  });
+}
+
+// ============================================================================
+// AUTOMATIC ENTRIES (called from payroll and advance flows, inside their transaction)
+// ============================================================================
+
+/**
  * Record a paid payroll run as a salary outflow for its net amount.
- * Blocks (throws) if the bank cannot cover it, which rolls back the payroll
- * payment too. Idempotent per payroll run.
+ * Blocks (throws) if that month's bank cannot cover it, which rolls back the
+ * payroll payment too. Idempotent per payroll run.
  */
 export async function recordPayrollSalary({ payroll, userId, session }) {
   const existing = await BankEntry.findOne({
@@ -581,7 +911,6 @@ export async function recordPayrollSalary({ payroll, userId, session }) {
 
   const account = await ensureAccount(userId, session);
   const entryDate = payroll.paidAt ?? new Date();
-  if (new Date(entryDate) < new Date(account.openingDate)) return null;
 
   const period = `${String(payroll.month).padStart(2, "0")}/${payroll.year}`;
 
@@ -598,7 +927,12 @@ export async function recordPayrollSalary({ payroll, userId, session }) {
   });
 
   await entry.validate();
-  await assertNoOverdraft({ account, session, proposed: entry });
+  await assertNoOverdraft({
+    account,
+    session,
+    months: [entry.month],
+    proposed: entry,
+  });
   await entry.save({ session });
 
   await writeAudit({
@@ -621,9 +955,8 @@ export async function recordPayrollSalary({ payroll, userId, session }) {
  *    is cancelled. Deductions from salary do not create bank entries; they reduce
  *    the salary paid, which is already recorded as a salary outflow.
  *  - Cancelled advances have their bank entry removed.
- *  - Advances dated before the account's opening date are not tracked.
- *  - An advance the bank cannot cover is blocked (throws), which rolls back the
- *    advance change as well.
+ *  - An advance the month's bank cannot cover is blocked (throws), which rolls
+ *    back the advance change as well.
  *
  * Call inside the same transaction as the Advance write.
  */
@@ -641,9 +974,7 @@ export async function syncAdvanceOutflow({
 
   const account = await ensureAccount(userId, session);
   const entryDate = new Date(advance.advanceDate ?? new Date());
-  const shouldExist =
-    advance.status !== "cancelled" &&
-    entryDate >= new Date(account.openingDate);
+  const shouldExist = advance.status !== "cancelled";
 
   if (!shouldExist) {
     if (existing) {
@@ -652,6 +983,7 @@ export async function syncAdvanceOutflow({
       await assertNoOverdraft({
         account,
         session,
+        months: [existing.month],
         excludeEntryId: existing._id,
         proposed: null,
       });
@@ -681,9 +1013,11 @@ export async function syncAdvanceOutflow({
 
   if (existing) {
     const before = snapshotEntry(existing);
+    const oldMonth = existing.month;
 
     existing.amount = advance.amount;
     existing.entryDate = entryDate;
+    existing.month = monthOfDate(entryDate);
     existing.employee = advance.employee;
     existing.description = advance.description
       ? `Advance: ${advance.description}`
@@ -694,6 +1028,7 @@ export async function syncAdvanceOutflow({
     await assertNoOverdraft({
       account,
       session,
+      months: [oldMonth, existing.month],
       excludeEntryId: existing._id,
       proposed: existing,
     });
@@ -727,7 +1062,12 @@ export async function syncAdvanceOutflow({
   });
 
   await entry.validate();
-  await assertNoOverdraft({ account, session, proposed: entry });
+  await assertNoOverdraft({
+    account,
+    session,
+    months: [entry.month],
+    proposed: entry,
+  });
   await entry.save({ session });
 
   await writeAudit({
@@ -754,94 +1094,113 @@ const emptyKindRow = () => ({
   salary: 0,
   savings_deposit: 0,
   savings_withdrawal: 0,
+  transfer_out: 0,
+  transfer_in: 0,
 });
 
 /**
- * Full picture of one month: opening balance, each category, savings movements,
- * closing balance, and every entry in the month.
+ * Full picture of one month: its opening amount, each category, savings
+ * movements, closing balance, the expected-receipts list with received and
+ * remaining, unplanned income, and every entry banked in the month.
  */
 export async function getMonthlyReport({ year, month, userId }) {
   const account = await ensureAccount(userId);
+  const key = monthKey(year, month);
 
-  const start = startOfMonthUtc(year, month);
-  const end = startOfNextMonthUtc(year, month);
-
-  if (end <= new Date(account.openingDate)) {
-    throw new ApiError(400, "This month is before the bank account opening date");
-  }
-
-  const [before, kinds, savingsToDate, entries] = await Promise.all([
-    totalsByDirection(
-      liveEntryMatch(account, { entryDate: { $gte: account.openingDate, $lt: start } }),
-    ),
-    totalsByKind(liveEntryMatch(account, { entryDate: { $gte: start, $lt: end } })),
+  const [opening, kinds, unplanned, entries, expectedRows] = await Promise.all([
+    monthOpeningCents(account, key),
+    totalsByKind(liveEntryMatch(account, { month: key })),
     totalsByKind(
-      liveEntryMatch(account, {
-        kind: { $in: SAVINGS_KINDS },
-        entryDate: { $gte: account.openingDate, $lt: end },
-      }),
+      liveEntryMatch(account, { month: key, kind: "income", expectedReceipt: null }),
     ),
-    BankEntry.find(liveEntryMatch(account, { entryDate: { $gte: start, $lt: end } }))
+    BankEntry.find(liveEntryMatch(account, { month: key }))
       .sort({ entryDate: 1, _id: 1 })
       .populate("employee", "name empId")
       .lean(),
+    ExpectedReceipt.find({ account: account._id, month: key, deletedAt: null })
+      .sort({ createdAt: 1 })
+      .lean(),
   ]);
 
-  const opening = toCents(account.openingBalance) + before.in - before.out;
+  const rowIds = expectedRows.map((row) => row._id);
+  const [received, receiptEntries] = await Promise.all([
+    receivedByRow(rowIds),
+    rowIds.length
+      ? BankEntry.find({ deletedAt: null, expectedReceipt: { $in: rowIds } })
+          .sort({ entryDate: 1, _id: 1 })
+          .lean()
+      : [],
+  ]);
+
+  const receiptsByRow = new Map();
+  for (const receipt of receiptEntries) {
+    const list = receiptsByRow.get(String(receipt.expectedReceipt)) ?? [];
+    list.push(receipt);
+    receiptsByRow.set(String(receipt.expectedReceipt), list);
+  }
+
+  const expected = expectedRows.map((row) => ({
+    ...describeExpected(row, received.get(String(row._id)) ?? 0),
+    receipts: receiptsByRow.get(String(row._id)) ?? [],
+  }));
+
+  const sumOf = (field) =>
+    expected.reduce((sum, row) => sum + toCents(row[field]), 0);
 
   const outflows = Object.fromEntries(OUTFLOW_KINDS.map((k) => [k, kinds[k]]));
   const totalOutflows = OUTFLOW_KINDS.reduce((sum, k) => sum + kinds[k], 0);
-  const totalIncome = kinds.income;
-  const savingsDeposited = kinds.savings_deposit;
-  const savingsWithdrawn = kinds.savings_withdrawal;
-
-  const closing =
-    opening + totalIncome + savingsWithdrawn - totalOutflows - savingsDeposited;
-
-  const savingsBalance =
-    savingsToDate.savings_deposit - savingsToDate.savings_withdrawal;
+  const closing = monthClosingCents(opening, kinds);
 
   return {
     year,
     month,
+    key,
     opening: fromCents(opening),
     totals: {
-      income: fromCents(totalIncome),
+      income: fromCents(kinds.income),
+      unplannedIncome: fromCents(unplanned.income),
       outflows: Object.fromEntries(
         Object.entries(outflows).map(([k, v]) => [k, fromCents(v)]),
       ),
       totalOutflows: fromCents(totalOutflows),
       // Result of the month: income minus spending. Savings are excluded.
-      net: fromCents(totalIncome - totalOutflows),
-      savingsDeposited: fromCents(savingsDeposited),
-      savingsWithdrawn: fromCents(savingsWithdrawn),
+      net: fromCents(kinds.income - totalOutflows),
+      savingsDeposited: fromCents(kinds.savings_deposit),
+      savingsWithdrawn: fromCents(kinds.savings_withdrawal),
+      // Balance moved between months. Not income or spending.
+      movedIn: fromCents(kinds.transfer_in),
+      movedOut: fromCents(kinds.transfer_out),
     },
+    expectedTotals: {
+      expected: fromCents(sumOf("amount")),
+      received: fromCents(sumOf("received")),
+      remaining: fromCents(sumOf("remaining")),
+      surplus: fromCents(sumOf("surplus")),
+    },
+    expected,
     closing: fromCents(closing),
-    savingsBalance: fromCents(savingsBalance),
+    savingsBalance: fromCents(kinds.savings_deposit - kinds.savings_withdrawal),
     entries,
   };
 }
 
 /**
- * Twelve-month overview for charts. Months before the opening date are omitted.
+ * Twelve-month overview for charts. Every month stands alone and opens at its
+ * own opening amount (0 if none was entered).
  */
 export async function getYearSummary({ year, userId }) {
   const account = await ensureAccount(userId);
 
-  const yearStart = startOfMonthUtc(year, 1);
-  const yearEnd = startOfMonthUtc(year + 1, 1);
-  const openingDate = new Date(account.openingDate);
+  const from = monthKey(year, 1);
+  const to = monthKey(year, 12);
 
-  const [before, rows] = await Promise.all([
-    totalsByDirection(
-      liveEntryMatch(account, { entryDate: { $gte: openingDate, $lt: yearStart } }),
-    ),
+  const [rows, openings, expectedRows] = await Promise.all([
     BankEntry.aggregate([
       {
         $match: {
           account: account._id,
           deletedAt: null,
-          entryDate: { $gte: openingDate > yearStart ? openingDate : yearStart, $lt: yearEnd },
+          month: { $gte: from, $lte: to },
         },
       },
       {
@@ -851,7 +1210,15 @@ export async function getYearSummary({ year, userId }) {
         },
       },
     ]),
+    BankMonth.find({ account: account._id, month: { $gte: from, $lte: to } }).lean(),
+    ExpectedReceipt.find({
+      account: account._id,
+      deletedAt: null,
+      month: { $gte: from, $lte: to },
+    }).lean(),
   ]);
+
+  const received = await receivedByRow(expectedRows.map((row) => row._id));
 
   const byMonth = new Map();
   for (const row of rows) {
@@ -859,18 +1226,31 @@ export async function getYearSummary({ year, userId }) {
     byMonth.get(row._id.month)[row._id.kind] = toCents(row.total);
   }
 
-  let running = toCents(account.openingBalance) + before.in - before.out;
+  const openingByMonth = new Map(
+    openings.map((doc) => [doc.month, toCents(doc.openingBalance)]),
+  );
+
+  const expectedByMonth = new Map();
+  for (const row of expectedRows) {
+    const described = describeExpected(row, received.get(String(row._id)) ?? 0);
+    const agg = expectedByMonth.get(row.month) ?? {
+      expected: 0,
+      received: 0,
+      remaining: 0,
+    };
+    agg.expected += toCents(described.amount);
+    agg.received += toCents(described.received);
+    agg.remaining += toCents(described.remaining);
+    expectedByMonth.set(row.month, agg);
+  }
+
   const months = [];
-
   for (let month = 1; month <= 12; month++) {
-    if (startOfNextMonthUtc(year, month) <= openingDate) continue;
-
-    const key = `${year}-${String(month).padStart(2, "0")}`;
+    const key = monthKey(year, month);
     const kinds = byMonth.get(key) ?? emptyKindRow();
-
+    const opening = openingByMonth.get(key) ?? 0;
     const outflows = OUTFLOW_KINDS.reduce((sum, k) => sum + kinds[k], 0);
-    const opening = running;
-    running += kinds.income + kinds.savings_withdrawal - outflows - kinds.savings_deposit;
+    const exp = expectedByMonth.get(key) ?? { expected: 0, received: 0, remaining: 0 };
 
     months.push({
       month: key,
@@ -880,7 +1260,12 @@ export async function getYearSummary({ year, userId }) {
       net: fromCents(kinds.income - outflows),
       savingsDeposited: fromCents(kinds.savings_deposit),
       savingsWithdrawn: fromCents(kinds.savings_withdrawal),
-      closing: fromCents(running),
+      movedIn: fromCents(kinds.transfer_in),
+      movedOut: fromCents(kinds.transfer_out),
+      closing: fromCents(monthClosingCents(opening, kinds)),
+      expected: fromCents(exp.expected),
+      received: fromCents(exp.received),
+      remaining: fromCents(exp.remaining),
     });
   }
 

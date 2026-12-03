@@ -15,6 +15,10 @@ export const BANK_ENTRY_KINDS = {
   salary: "out",
   savings_deposit: "out", // leaves the bank, goes into savings
   savings_withdrawal: "in", // comes back from savings into the bank
+  // Leftover balance moved between months. Always created as a linked pair
+  // (same source.refId), never entered by hand.
+  transfer_out: "out",
+  transfer_in: "in",
 };
 
 export const BANK_ENTRY_KIND_VALUES = Object.keys(BANK_ENTRY_KINDS);
@@ -64,8 +68,10 @@ const bankEntrySchema = new mongoose.Schema(
       default: Date.now,
     },
 
-    // "YYYY-MM" from entryDate (UTC). Derived in the pre-validate hook.
-    // Lets monthly reports use a simple indexed equality match.
+    // The month's bank this entry belongs to, "YYYY-MM". Defaults to the month
+    // of entryDate (UTC) when not set. The admin can set it explicitly, e.g. a
+    // payment expected in May but received in June. Monthly balances and
+    // reports use this field, not entryDate.
     month: {
       type: String,
       match: [/^\d{4}-(0[1-9]|1[0-2])$/, "Month must be in YYYY-MM format"],
@@ -98,13 +104,22 @@ const bankEntrySchema = new mongoose.Schema(
     source: {
       kind: {
         type: String,
-        enum: ["Invoice", "Payroll", "Bonus", "Advance", null],
+        enum: ["Invoice", "Payroll", "Bonus", "Advance", "Transfer", null],
         default: null,
       },
       refId: {
         type: mongoose.Schema.Types.ObjectId,
         default: null,
       },
+    },
+
+    // Set when this income was received against a row of the month's expected
+    // list. Income without it is "unplanned".
+    expectedReceipt: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "ExpectedReceipt",
+      default: null,
+      index: true,
     },
 
     area: {
@@ -149,8 +164,8 @@ bankEntrySchema.pre("validate", function () {
     this.direction = BANK_ENTRY_KINDS[this.kind];
   }
 
-  // Month is always derived from the entry date, in UTC.
-  if (this.entryDate) {
+  // Month defaults to the entry date's month (UTC) unless set explicitly.
+  if (!this.month && this.entryDate) {
     const date = new Date(this.entryDate);
     const year = date.getUTCFullYear();
     const month = String(date.getUTCMonth() + 1).padStart(2, "0");

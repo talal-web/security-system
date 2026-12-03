@@ -6,10 +6,6 @@ import mongoose from "mongoose";
 
 import Invoice from "../../models/Invoice.js";
 import ApiError from "../../utils/ApiError.js";
-import {
-  runInTransaction,
-  recordInvoiceIncome,
-} from "../bank/BankService.js";
 
 const INVOICE_FIELDS = [
   "invoiceNumber",
@@ -86,34 +82,26 @@ export async function confirmInvoicePayment({
     throw new ApiError(400, "Invalid invoice ID");
   }
 
-  // The invoice update and the bank income entry commit together, so a paid
-  // invoice always has its matching bank entry (and vice versa).
-  const invoice = await runInTransaction(async (session) => {
-    const paid = await Invoice.findOneAndUpdate(
-      { _id: id, status: "pending" },
-      {
-        $set: {
-          status: "paid",
-          paymentMethod,
-          paymentReference: paymentReference.trim(),
-          paidOn: paidOn ?? new Date(),
-          paidAt: new Date(),
-          paidBy: userId,
-        },
+  const paid = await Invoice.findOneAndUpdate(
+    { _id: id, status: "pending" },
+    {
+      $set: {
+        status: "paid",
+        paymentMethod,
+        paymentReference: paymentReference.trim(),
+        paidOn: paidOn ?? new Date(),
+        paidAt: new Date(),
+        paidBy: userId,
       },
-      { new: true, session },
-    ).lean();
+    },
+    { new: true },
+  ).lean();
 
-    if (!paid) {
-      const exists = await Invoice.exists({ _id: id }).session(session);
-      if (!exists) throw new ApiError(404, "Invoice not found");
-      throw new ApiError(400, "Only pending invoices can be marked as paid");
-    }
+  if (!paid) {
+    const exists = await Invoice.exists({ _id: id });
+    if (!exists) throw new ApiError(404, "Invoice not found");
+    throw new ApiError(400, "Only pending invoices can be marked as paid");
+  }
 
-    await recordInvoiceIncome({ invoice: paid, userId, session });
-
-    return paid;
-  });
-
-  return invoice;
+  return paid;
 }

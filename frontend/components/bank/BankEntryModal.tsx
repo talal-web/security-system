@@ -19,6 +19,8 @@ interface BankEntryModalProps {
   entry?: BankEntry | null;
   /** Pre-selects the type for new entries (e.g. "income" from the Add income button). */
   defaultKind?: ManualBankEntryKind;
+  /** The month being viewed (YYYY-MM). New entries count in this month. */
+  month: string;
 }
 
 const inputClass =
@@ -35,6 +37,9 @@ const KIND_CHOICES: ManualBankEntryKind[] = [
   "savings_withdrawal",
 ];
 
+// Money coming into the bank; every other manual type is money going out.
+const MONEY_IN_KINDS: ManualBankEntryKind[] = ["income", "savings_withdrawal"];
+
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 export default function BankEntryModal({
@@ -42,15 +47,20 @@ export default function BankEntryModal({
   onClose,
   entry,
   defaultKind = "income",
+  month,
 }: BankEntryModalProps) {
   return (
     <Modal
       open={open}
       onClose={onClose}
       title={entry ? "Edit bank entry" : "Record bank entry"}
-    >
-      {/* Mounted only while open, so each open starts from the current entry. */}
-      <BankEntryForm entry={entry} defaultKind={defaultKind} onClose={onClose} />
+    >      {/* Mounted only while open, so each open starts from the current entry. */}
+      <BankEntryForm
+        entry={entry}
+        defaultKind={defaultKind}
+        month={month}
+        onClose={onClose}
+      />
     </Modal>
   );
 }
@@ -58,10 +68,12 @@ export default function BankEntryModal({
 function BankEntryForm({
   entry,
   defaultKind,
+  month,
   onClose,
 }: {
   entry?: BankEntry | null;
   defaultKind: ManualBankEntryKind;
+  month: string;
   onClose: () => void;
 }) {
   const isEdit = Boolean(entry);
@@ -75,6 +87,12 @@ function BankEntryForm({
     : defaultKind;
 
   const [kind, setKind] = useState<ManualBankEntryKind>(initialKind);
+
+  // Only offer types that match the button used (money in vs money out).
+  const isMoneyIn = MONEY_IN_KINDS.includes(initialKind);
+  const kindChoices = KIND_CHOICES.filter(
+    (k) => MONEY_IN_KINDS.includes(k) === isMoneyIn,
+  );
   const [amount, setAmount] = useState(entry ? String(entry.amount) : "");
   const [entryDate, setEntryDate] = useState(
     entry ? entry.entryDate.slice(0, 10) : todayIso(),
@@ -101,6 +119,9 @@ function BankEntryForm({
       kind,
       amount: parsedAmount,
       entryDate,
+      // New entries count in the month being viewed. The date is only a record,
+      // so an edit sends no month and the entry stays where it is.
+      ...(entry ? {} : { month }),
       category: category.trim(),
       description: description.trim(),
     };
@@ -126,7 +147,7 @@ function BankEntryForm({
           value={kind}
           onChange={(e) => setKind(e.target.value as ManualBankEntryKind)}
         >
-          {KIND_CHOICES.map((k) => (
+          {kindChoices.map((k) => (
             <option key={k} value={k}>
               {BANK_KIND_LABELS[k]}
             </option>
@@ -154,7 +175,7 @@ function BankEntryForm({
         </label>
 
         <label className="block">
-          <span className={labelClass}>Date received / paid</span>
+          <span className={labelClass}>{isMoneyIn ? "Date received" : "Date paid"}</span>
           <input
             className={inputClass}
             type="date"
@@ -162,6 +183,11 @@ function BankEntryForm({
             onChange={(e) => setEntryDate(e.target.value)}
             required
           />
+          <span className="mt-1 block text-xs text-slate-500">
+            {entry
+              ? `Record only. This entry stays in ${entry.month}.`
+              : `Record only. This counts in ${month}, the month you are viewing.`}
+          </span>
         </label>
       </div>
 

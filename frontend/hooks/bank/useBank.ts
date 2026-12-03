@@ -1,19 +1,28 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
+  addExpectedReceipt,
   createBankEntry,
+  createExpectedReceipt,
   deleteBankEntry,
+  deleteExpectedReceipt,
   getBankAccount,
   getBankMonth,
   getBankYear,
-  updateBankAccount,
+  moveBankBalance,
+  setBankMonthOpening,
+  undoBankTransfer,
   updateBankEntry,
+  updateExpectedReceipt,
 } from "@/services/bank.service";
 
 import type {
+  AddReceiptPayload,
   CreateBankEntryPayload,
-  UpdateBankAccountPayload,
+  CreateExpectedPayload,
+  MoveBalancePayload,
   UpdateBankEntryPayload,
+  UpdateExpectedPayload,
 } from "@/types/bank";
 
 // ============================================================
@@ -22,7 +31,7 @@ import type {
 
 export const bankKeys = {
   all: ["bank"] as const,
-  account: () => [...bankKeys.all, "account"] as const,
+  account: (month?: string) => [...bankKeys.all, "account", month] as const,
   month: (year: number, month: number) =>
     [...bankKeys.all, "month", year, month] as const,
   year: (year: number) => [...bankKeys.all, "year", year] as const,
@@ -32,10 +41,10 @@ export const bankKeys = {
 // Queries
 // ============================================================
 
-export function useBankAccount() {
+export function useBankAccount(month?: string) {
   return useQuery({
-    queryKey: bankKeys.account(),
-    queryFn: async () => (await getBankAccount()).data,
+    queryKey: bankKeys.account(month),
+    queryFn: async () => (await getBankAccount(month)).data,
   });
 }
 
@@ -57,8 +66,8 @@ export function useBankYear(year: number) {
 // Mutations
 // ============================================================
 
-// Any change to an entry or the account changes balances in every later
-// month, so all bank queries are refreshed together.
+// Any change to an entry, opening amount or expected row changes the reports,
+// so all bank queries are refreshed together.
 function useInvalidateBank() {
   const queryClient = useQueryClient();
   return () => queryClient.invalidateQueries({ queryKey: bankKeys.all });
@@ -92,11 +101,75 @@ export function useDeleteBankEntry() {
   });
 }
 
-export function useUpdateBankAccount() {
+export function useMoveBalance() {
   const invalidate = useInvalidateBank();
 
   return useMutation({
-    mutationFn: (payload: UpdateBankAccountPayload) => updateBankAccount(payload),
+    mutationFn: (payload: MoveBalancePayload) => moveBankBalance(payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUndoTransfer() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: (transferId: string) => undoBankTransfer(transferId),
+    onSuccess: invalidate,
+  });
+}
+
+export function useSetMonthOpening() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: ({
+      year,
+      month,
+      openingBalance,
+    }: {
+      year: number;
+      month: number;
+      openingBalance: number;
+    }) => setBankMonthOpening(year, month, openingBalance),
+    onSuccess: invalidate,
+  });
+}
+
+export function useCreateExpected() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: (payload: CreateExpectedPayload) => createExpectedReceipt(payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useUpdateExpected() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: UpdateExpectedPayload }) =>
+      updateExpectedReceipt(id, payload),
+    onSuccess: invalidate,
+  });
+}
+
+export function useDeleteExpected() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: (id: string) => deleteExpectedReceipt(id),
+    onSuccess: invalidate,
+  });
+}
+
+export function useAddReceipt() {
+  const invalidate = useInvalidateBank();
+
+  return useMutation({
+    mutationFn: ({ id, payload }: { id: string; payload: AddReceiptPayload }) =>
+      addExpectedReceipt(id, payload),
     onSuccess: invalidate,
   });
 }

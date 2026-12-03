@@ -11,17 +11,21 @@ interface BankEntriesTableProps {
   entries: BankEntry[];
   onEdit: (entry: BankEntry) => void;
   onDelete: (entry: BankEntry) => void;
+  /** Undo a balance move. Receives the transfer ID shared by both entries. */
+  onUndoTransfer: (transferId: string) => void;
 }
 
 const SOURCE_LABELS: Record<string, string> = {
   Invoice: "From invoice",
   Payroll: "From payroll",
+  Transfer: "Balance move",
 };
 
 export default function BankEntriesTable({
   entries,
   onEdit,
   onDelete,
+  onUndoTransfer,
 }: BankEntriesTableProps) {
   if (entries.length === 0) {
     return (
@@ -83,7 +87,15 @@ export default function BankEntriesTable({
                   {entry.direction === "out" ? formatMoney(entry.amount) : ""}
                 </td>
                 <td className="whitespace-nowrap px-4 py-3 text-right">
-                  {locked ? (
+                  {entry.source?.kind === "Transfer" && entry.source.refId ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => onUndoTransfer(entry.source!.refId!)}
+                    >
+                      Undo move
+                    </Button>
+                  ) : locked ? (
                     <span className="text-xs text-slate-400">Managed on source</span>
                   ) : (
                     <div className="flex justify-end gap-1">

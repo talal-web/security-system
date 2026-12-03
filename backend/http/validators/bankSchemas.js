@@ -39,10 +39,19 @@ const optionalText = (label, max) =>
     .optional();
 
 // Advances and salaries are never entered here. They come from the Advances
-// and Payroll pages, so each cash movement has one source of truth.
+// and Payroll pages, so each cash movement has one source of truth. Transfers
+// between months are created only by the move-balance action.
+const NON_MANUAL_KINDS = ["advance", "salary", "transfer_out", "transfer_in"];
 const MANUAL_KIND_VALUES = BANK_ENTRY_KIND_VALUES.filter(
-  (kind) => kind !== "advance" && kind !== "salary",
+  (kind) => !NON_MANUAL_KINDS.includes(kind),
 );
+
+// "YYYY-MM": which month's bank an entry or receipt belongs to.
+const monthString = (label) =>
+  z
+    .string({ message: `${label} is required` })
+    .trim()
+    .regex(/^\d{4}-(0[1-9]|1[0-2])$/, `${label} must be in YYYY-MM format`);
 
 const entryFields = {
   kind: z.enum(MANUAL_KIND_VALUES, {
@@ -50,6 +59,7 @@ const entryFields = {
   }),
   amount: money("Amount"),
   entryDate: dayToDate("Entry date"),
+  month: monthString("Bank month"),
   category: optionalText("Category", 100),
   description: optionalText("Description", 500),
 };
@@ -58,6 +68,7 @@ export const createBankEntrySchema = z.object({
   kind: entryFields.kind,
   amount: entryFields.amount,
   entryDate: entryFields.entryDate,
+  month: entryFields.month.optional(),
   category: entryFields.category,
   description: entryFields.description,
 });
@@ -67,6 +78,7 @@ export const updateBankEntrySchema = z
     kind: entryFields.kind.optional(),
     amount: entryFields.amount.optional(),
     entryDate: entryFields.entryDate.optional(),
+    month: entryFields.month.optional(),
     category: entryFields.category,
     description: entryFields.description,
   })
@@ -80,20 +92,65 @@ export const updateBankAccountSchema = z
       (value) => value === undefined || value.length > 0,
       "Account name cannot be empty",
     ),
-    openingBalance: z.coerce
-      .number({ message: "Opening balance must be a number" })
-      .finite("Opening balance must be a number")
-      .min(0, "Opening balance cannot be negative")
-      .max(MAX_AMOUNT, "Opening balance is too large")
-      .refine(
-        (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
-        "Opening balance can have at most 2 decimal places",
-      )
-      .optional(),
-    openingDate: dayToDate("Opening date").optional(),
   })
   .refine((data) => Object.keys(data).some((key) => data[key] !== undefined), {
     message: "Nothing to update",
+  });
+
+// Opening amount of one month. Zero is allowed (it is the default).
+export const monthOpeningSchema = z.object({
+  openingBalance: z.coerce
+    .number({ message: "Opening balance must be a number" })
+    .finite("Opening balance must be a number")
+    .min(0, "Opening balance cannot be negative")
+    .max(MAX_AMOUNT, "Opening balance is too large")
+    .refine(
+      (value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-6,
+      "Opening balance can have at most 2 decimal places",
+    ),
+});
+
+const expectedTitle = z
+  .string({ message: "Title is required" })
+  .trim()
+  .min(1, "Title is required")
+  .max(200, "Title cannot exceed 200 characters");
+
+export const createExpectedSchema = z.object({
+  month: monthString("Month"),
+  title: expectedTitle,
+  amount: money("Expected amount"),
+  note: optionalText("Note", 500),
+});
+
+export const updateExpectedSchema = z
+  .object({
+    title: expectedTitle.optional(),
+    amount: money("Expected amount").optional(),
+    note: optionalText("Note", 500),
+  })
+  .refine((data) => Object.keys(data).some((key) => data[key] !== undefined), {
+    message: "Nothing to update",
+  });
+
+export const addReceiptSchema = z.object({
+  amount: money("Amount"),
+  receivedDate: dayToDate("Received date"),
+  // Which month's bank the money goes into. Defaults to the row's month.
+  month: monthString("Bank month").optional(),
+});
+
+// Move leftover balance from one month to another.
+export const moveBalanceSchema = z
+  .object({
+    fromMonth: monthString("From month"),
+    toMonth: monthString("To month"),
+    amount: money("Amount"),
+    note: optionalText("Note", 500),
+  })
+  .refine((data) => data.fromMonth !== data.toMonth, {
+    message: "Choose two different months",
+    path: ["toMonth"],
   });
 
 const yearField = z.coerce

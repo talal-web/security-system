@@ -35,7 +35,7 @@ export default function BankMonthSummary({ report, loading }: BankMonthSummaryPr
         <StatCard
           label="Money in"
           value={totals ? formatMoney(totals.income) : "-"}
-          hint="Income received this month"
+          hint={totals && totals.unplannedIncome > 0 ? `Includes ${formatMoney(totals.unplannedIncome)} not on the expected list` : "Income received this month"}
           icon={ArrowDownCircle}
           tone="emerald"
           loading={loading}
@@ -94,7 +94,7 @@ export default function BankMonthSummary({ report, loading }: BankMonthSummaryPr
               </dd>
             </div>
             <div className="flex justify-between py-2">
-              <dt className="font-medium text-slate-900">Total saved so far</dt>
+              <dt className="font-medium text-slate-900">Saved this month</dt>
               <dd className="font-semibold text-violet-700">
                 {report ? formatMoney(report.savingsBalance) : "-"}
               </dd>

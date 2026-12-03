@@ -10,7 +10,7 @@ const bankAuditLogSchema = new mongoose.Schema(
   {
     entityType: {
       type: String,
-      enum: ["BankEntry", "BankAccount"],
+      enum: ["BankEntry", "BankAccount", "BankMonth", "ExpectedReceipt"],
       required: true,
     },
 

@@ -4,9 +4,16 @@ import ApiError from "../../src/utils/ApiError.js";
 import {
   getAccountSummary,
   updateAccount,
+  setMonthOpening,
+  createExpected,
+  updateExpected,
+  deleteExpected,
+  addReceipt,
   createEntry,
   updateEntry,
   deleteEntry,
+  moveBalance,
+  undoTransfer,
   getMonthlyReport,
   getYearSummary,
   listAuditLogs,
@@ -14,6 +21,7 @@ import {
 import {
   periodParamsSchema,
   yearParamsSchema,
+  monthOpeningSchema,
   auditQuerySchema,
 } from "../validators/bankSchemas.js";
 
@@ -29,7 +37,10 @@ const parseParams = (schema, params) => {
  * GET /api/bank/account
  */
 export const getAccount = async (req, res) => {
-  const data = await getAccountSummary({ userId: req.user.id });
+  const data = await getAccountSummary({
+    userId: req.user.id,
+    month: typeof req.query.month === "string" ? req.query.month : undefined,
+  });
 
   res.status(200).json({ success: true, data });
 };
@@ -44,6 +55,86 @@ export const updateAccountHandler = async (req, res) => {
     success: true,
     message: "Bank account updated",
     data: account,
+  });
+};
+
+/**
+ * PUT /api/bank/months/:year/:month/opening
+ */
+export const setMonthOpeningHandler = async (req, res) => {
+  const { year, month } = parseParams(periodParamsSchema, req.params);
+  const { openingBalance } = parseParams(monthOpeningSchema, req.body);
+
+  const data = await setMonthOpening({
+    year,
+    month,
+    openingBalance,
+    userId: req.user.id,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Month opening amount saved",
+    data,
+  });
+};
+
+/**
+ * POST /api/bank/expected
+ */
+export const createExpectedHandler = async (req, res) => {
+  const data = await createExpected({ data: req.body, userId: req.user.id });
+
+  res.status(201).json({
+    success: true,
+    message: "Expected receipt added",
+    data,
+  });
+};
+
+/**
+ * PATCH /api/bank/expected/:id
+ */
+export const updateExpectedHandler = async (req, res) => {
+  const data = await updateExpected({
+    id: req.params.id,
+    data: req.body,
+    userId: req.user.id,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Expected receipt updated",
+    data,
+  });
+};
+
+/**
+ * DELETE /api/bank/expected/:id
+ */
+export const deleteExpectedHandler = async (req, res) => {
+  await deleteExpected({ id: req.params.id, userId: req.user.id });
+
+  res.status(200).json({
+    success: true,
+    message: "Expected receipt deleted",
+  });
+};
+
+/**
+ * POST /api/bank/expected/:id/receipts
+ */
+export const addReceiptHandler = async (req, res) => {
+  const data = await addReceipt({
+    id: req.params.id,
+    data: req.body,
+    userId: req.user.id,
+  });
+
+  res.status(201).json({
+    success: true,
+    message: "Receipt recorded",
+    data,
   });
 };
 
@@ -106,6 +197,31 @@ export const deleteEntryHandler = async (req, res) => {
   res.status(200).json({
     success: true,
     message: "Bank entry deleted",
+  });
+};
+
+/**
+ * POST /api/bank/transfers
+ */
+export const moveBalanceHandler = async (req, res) => {
+  const data = await moveBalance({ data: req.body, userId: req.user.id });
+
+  res.status(201).json({
+    success: true,
+    message: "Balance moved",
+    data,
+  });
+};
+
+/**
+ * DELETE /api/bank/transfers/:id
+ */
+export const undoTransferHandler = async (req, res) => {
+  await undoTransfer({ transferId: req.params.id, userId: req.user.id });
+
+  res.status(200).json({
+    success: true,
+    message: "Move undone",
   });
 };
 
