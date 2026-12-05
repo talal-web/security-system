@@ -577,22 +577,19 @@ export async function deleteEntry({ id, userId }) {
 // MOVE BALANCE BETWEEN MONTHS
 // ============================================================================
 
-const firstDayOfMonth = (key) => {
-  const [year, month] = key.split("-").map(Number);
-  return new Date(Date.UTC(year, month - 1, 1));
-};
-
-const lastDayOfMonth = (key) => {
-  const [year, month] = key.split("-").map(Number);
-  return new Date(Date.UTC(year, month, 0));
+// Today as UTC midnight, the same form entry dates are stored in.
+const utcToday = () => {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 };
 
 /**
  * Move leftover balance from one month to another, as a linked pair:
- *  - the source month gets a "transfer_out" entry (dated its last day, so it is
- *    checked against what is really left at the end of the month),
- *  - the target month gets a "transfer_in" entry (dated its first day, so the
- *    money is available for the whole month).
+ *  - the source month gets a "transfer_out" entry,
+ *  - the target month gets a "transfer_in" entry.
+ * Both are dated the day the money actually moved (`moveDate`, default today),
+ * while `month` puts each one in its own month's balance. The overdraft check
+ * works on month totals, so the date does not change it.
  * Both share source.refId, so they are changed or undone together.
  * The move is blocked if the source month cannot cover the amount.
  */
@@ -608,12 +605,15 @@ export async function moveBalance({ data, userId }) {
     const transferId = new mongoose.Types.ObjectId();
     const source = { kind: "Transfer", refId: transferId };
     const note = data.note ? ` - ${data.note}` : "";
+    // Both entries carry the actual date of the move. Their `month` decides
+    // which month's balance each one belongs to.
+    const moveDate = data.moveDate ?? utcToday();
 
     const out = new BankEntry({
       account: account._id,
       kind: "transfer_out",
       amount: data.amount,
-      entryDate: lastDayOfMonth(data.fromMonth),
+      entryDate: moveDate,
       month: data.fromMonth,
       category: "Moved balance",
       description: `Moved to ${data.toMonth}${note}`,
@@ -633,7 +633,7 @@ export async function moveBalance({ data, userId }) {
       account: account._id,
       kind: "transfer_in",
       amount: data.amount,
-      entryDate: firstDayOfMonth(data.toMonth),
+      entryDate: moveDate,
       month: data.toMonth,
       category: "Moved balance",
       description: `Moved from ${data.fromMonth}${note}`,
@@ -1103,7 +1103,7 @@ export async function getMonthlyReport({ year, month, userId }) {
       liveEntryMatch(account, { month: key, kind: "income", expectedReceipt: null }),
     ),
     BankEntry.find(liveEntryMatch(account, { month: key }))
-      .sort({ entryDate: 1, _id: 1 })
+      .sort({ entryDate: -1, _id: -1 })
       .populate("employee", "name empId")
       .lean(),
     ExpectedReceipt.find({ account: account._id, month: key, deletedAt: null })
@@ -1116,7 +1116,7 @@ export async function getMonthlyReport({ year, month, userId }) {
     receivedByRow(rowIds),
     rowIds.length
       ? BankEntry.find({ deletedAt: null, expectedReceipt: { $in: rowIds } })
-          .sort({ entryDate: 1, _id: 1 })
+          .sort({ entryDate: -1, _id: -1 })
           .lean()
       : [],
   ]);

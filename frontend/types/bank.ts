@@ -134,6 +134,7 @@ export interface MoveBalancePayload {
   fromMonth: string; // YYYY-MM
   toMonth: string; // YYYY-MM
   amount: number;
+  moveDate?: string; // YYYY-MM-DD, the day the money moved. Defaults to today.
   note?: string;
 }
 

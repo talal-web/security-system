@@ -1,11 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, ChevronLeft, ChevronRight, Landmark, Settings2 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 
 import ProtectedRoute from "@/components/authentication/ProtectedRoute";
-import { PageContainer, PageHeader } from "@/components/ui/PageHeader";
-import { Button } from "@/components/ui/Button";
+import { PageContainer } from "@/components/ui/PageHeader";
 import { Card, CardContent, CardHeader } from "@/components/ui/Card";
 import ConfirmationModal from "@/components/ui/ConfirmationModal";
 import { ErrorState, LoadingState } from "@/components/ui/States";
@@ -13,13 +12,13 @@ import { ErrorState, LoadingState } from "@/components/ui/States";
 import BankMonthOpeningModal from "@/components/bank/BankMonthOpeningModal";
 import BankEntriesTable from "@/components/bank/BankEntriesTable";
 import BankEntryModal from "@/components/bank/BankEntryModal";
-import BankMonthSummary from "@/components/bank/BankMonthSummary";
+import BankMonthSummary, { BankSavingsCard } from "@/components/bank/BankMonthSummary";
+import BankTopBar from "@/components/bank/BankTopBar";
 import BankYearChart from "@/components/bank/BankYearChart";
 import ExpectedReceiptModal from "@/components/bank/ExpectedReceiptModal";
 import ExpectedReceiptsCard from "@/components/bank/ExpectedReceiptsCard";
 import MoveBalanceModal from "@/components/bank/MoveBalanceModal";
 import ReceiptModal from "@/components/bank/ReceiptModal";
-import { formatMonthKey } from "@/components/bank/format";
 
 import {
   useBankAccount,
@@ -78,6 +77,7 @@ export default function BankPage() {
   const [receivingRow, setReceivingRow] = useState<ExpectedReceipt | null>(null);
   const [moveModalOpen, setMoveModalOpen] = useState(false);
   const [undoingTransferId, setUndoingTransferId] = useState<string | null>(null);
+  const [yearOpen, setYearOpen] = useState(false);
 
   const account = useBankAccount(toKey(year, month));
   const monthReport = useBankMonth(year, month);
@@ -138,100 +138,24 @@ export default function BankPage() {
 
   return (
     <ProtectedRoute allowedRoles={["admin"]}>
-      <PageContainer>
-        <PageHeader
-          title="Bank & cash flow"
-          description="Record money received and money paid out for each month."
-          icon={Landmark}
-          actions={
-            <>
-              <Button variant="secondary" onClick={() => setOpeningModalOpen(true)} disabled={!monthReport.data}>
-                <Settings2 />
-                Opening amount
-              </Button>
-              <Button variant="secondary" onClick={() => setMoveModalOpen(true)} disabled={!monthReport.data}>
-                <ArrowLeftRight />
-                Move balance
-              </Button>
-              <Button variant="secondary" onClick={() => openNewEntry("expense")}>
-                Add payment out
-              </Button>
-              <Button onClick={() => openNewEntry("income")}>Add income</Button>
-            </>
-          }
+      <PageContainer className="space-y-4 pt-0 lg:pt-0">
+        <BankTopBar
+          accountName={account.data?.name}
+          year={year}
+          month={month}
+          yearMonths={yearReport.data?.months ?? []}
+          activeMonth={toKey(year, month)}
+          onShiftMonth={moveMonth}
+          onSelectMonth={(key) => {
+            const [y, m] = key.split("-").map(Number);
+            setPeriod({ year: y, month: m });
+          }}
+          onAddIncome={() => openNewEntry("income")}
+          onAddPaymentOut={() => openNewEntry("expense")}
+          onOpeningAmount={() => setOpeningModalOpen(true)}
+          onMoveBalance={() => setMoveModalOpen(true)}
+          moreDisabled={!monthReport.data}
         />
-
-        {account.data && (
-          <Card>
-            <CardContent className="flex flex-col gap-1 py-4 sm:flex-row sm:items-center sm:justify-between">
-              <div>
-                <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-                  {account.data.name}
-                </p>
-                <p className="text-2xl font-semibold tracking-tight text-slate-900">
-                  {account.data.currentBalance.toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2,
-                  })}
-                </p>
-              </div>
-              <p className="text-sm text-slate-500">
-                Bank balance for {formatMonthKey(year, month)}
-              </p>
-            </CardContent>
-          </Card>
-        )}
-
-        <div className="flex flex-col gap-3">
-          <div className="flex items-center justify-between gap-3">
-            <Button
-              variant="secondary"
-              size="icon"
-              onClick={() => moveMonth(-12)}
-              aria-label="Previous year"
-            >
-              <ChevronLeft />
-            </Button>
-            <h2 className="text-lg font-semibold text-slate-900">
-              {formatMonthKey(year, month)}
-            </h2>
-            <Button
-              variant="secondary"
-              size="icon"
-              onClick={() => moveMonth(12)}
-              aria-label="Next year"
-            >
-              <ChevronRight />
-            </Button>
-          </div>
-          <div
-            role="group"
-            aria-label="Select month"
-            className="grid grid-cols-3 gap-2 sm:grid-cols-6 lg:grid-cols-12"
-          >
-            {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => {
-              const active = m === month;
-              return (
-                <button
-                  key={m}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => setPeriod({ year, month: m })}
-                  className={`rounded-lg border px-3 py-2 text-sm font-medium transition-colors ${
-                    active
-                      ? "border-slate-900 bg-slate-900 text-white"
-                      : "border-slate-200 bg-white text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  {new Date(Date.UTC(2000, m - 1, 1)).toLocaleString("en-US", {
-                    month: "short",
-                    timeZone: "UTC",
-                  })}
-                </button>
-              );
-            })}
-          </div>
-        </div>
 
         {monthReport.isError ? (
           <ErrorState
@@ -241,58 +165,86 @@ export default function BankPage() {
         ) : monthReport.isLoading ? (
           <LoadingState title="Loading month..." />
         ) : (
-          <BankMonthSummary report={monthReport.data} loading={monthReport.isFetching} />
-        )}
-
-        {monthReport.data && (
-          <ExpectedReceiptsCard
-            monthKey={monthReport.data.key}
-            rows={monthReport.data.expected}
-            totals={monthReport.data.expectedTotals}
-            onAdd={openNewExpected}
-            onEdit={openEditExpected}
-            onDelete={setDeletingExpected}
-            onReceive={setReceivingRow}
+          <BankMonthSummary
+            report={monthReport.data}
+            loading={monthReport.isFetching}
+            hideSavings
           />
         )}
 
-        <Card>
-          <CardHeader title="Entries" description="Edit or remove manual entries. Entries from invoices and payroll are managed from their source." />
-          <CardContent className="p-0">
-            {monthReport.isLoading ? (
-              <LoadingState title="Loading entries..." />
-            ) : (
-              <BankEntriesTable
-                entries={monthReport.data?.entries ?? []}
-                onEdit={openEditEntry}
-                onDelete={setDeletingEntry}
-                onUndoTransfer={setUndoingTransferId}
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1.75fr)_minmax(0,1fr)]">
+          <Card className="overflow-hidden">
+            <CardHeader
+              title="Entries"
+              description="Entries from invoices and payroll are managed from their source."
+            />
+            <CardContent className="p-0">
+              {monthReport.isLoading ? (
+                <LoadingState title="Loading entries..." />
+              ) : (
+                <BankEntriesTable
+                  entries={monthReport.data?.entries ?? []}
+                  onEdit={openEditEntry}
+                  onDelete={setDeletingEntry}
+                  onUndoTransfer={setUndoingTransferId}
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <div className="space-y-4">
+            {monthReport.data && (
+              <ExpectedReceiptsCard
+                monthKey={monthReport.data.key}
+                rows={monthReport.data.expected}
+                totals={monthReport.data.expectedTotals}
+                onAdd={openNewExpected}
+                onEdit={openEditExpected}
+                onDelete={setDeletingExpected}
+                onReceive={setReceivingRow}
               />
             )}
-          </CardContent>
-        </Card>
+            {monthReport.data && <BankSavingsCard report={monthReport.data} />}
+          </div>
+        </div>
 
         <Card>
-          <CardHeader
-            title={`${year} at a glance`}
-            description="Money in and out per month. Select a month to open it."
-          />
-          <CardContent>
-            {yearReport.isLoading ? (
-              <LoadingState title="Loading year..." />
-            ) : yearReport.isError ? (
-              <ErrorState title="Could not load the year" />
-            ) : (
-              <BankYearChart
-                months={yearReport.data?.months ?? []}
-                activeMonth={toKey(year, month)}
-                onSelect={(key) => {
-                  const [y, m] = key.split("-").map(Number);
-                  setPeriod({ year: y, month: m });
-                }}
-              />
-            )}
-          </CardContent>
+          <button
+            type="button"
+            onClick={() => setYearOpen((open) => !open)}
+            aria-expanded={yearOpen}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left sm:px-5"
+          >
+            <span>
+              <span className="block text-sm font-semibold text-slate-900">{year} overview</span>
+              <span className="block text-xs text-slate-500">
+                Money in and out per month. Select a month to open it.
+              </span>
+            </span>
+            <ChevronDown
+              className={`size-4 shrink-0 text-slate-400 transition-transform ${
+                yearOpen ? "rotate-180" : ""
+              }`}
+            />
+          </button>
+          {yearOpen && (
+            <CardContent>
+              {yearReport.isLoading ? (
+                <LoadingState title="Loading year..." />
+              ) : yearReport.isError ? (
+                <ErrorState title="Could not load the year" />
+              ) : (
+                <BankYearChart
+                  months={yearReport.data?.months ?? []}
+                  activeMonth={toKey(year, month)}
+                  onSelect={(key) => {
+                    const [y, m] = key.split("-").map(Number);
+                    setPeriod({ year: y, month: m });
+                  }}
+                />
+              )}
+            </CardContent>
+          )}
         </Card>
       </PageContainer>
 

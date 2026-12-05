@@ -146,6 +146,8 @@ export const moveBalanceSchema = z
     fromMonth: monthString("From month"),
     toMonth: monthString("To month"),
     amount: money("Amount"),
+    // The day the money actually moved. Defaults to today when left out.
+    moveDate: dayToDate("Move date").optional(),
     note: optionalText("Note", 500),
   })
   .refine((data) => data.fromMonth !== data.toMonth, {

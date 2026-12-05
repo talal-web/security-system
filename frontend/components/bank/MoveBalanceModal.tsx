@@ -20,7 +20,9 @@ const inputClass =
   "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20";
 const labelClass = "block text-xs font-medium text-slate-600";
 
-const nextMonth = (key: string) => {
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+const nextMonth =(key: string) => {
   const [year, month] = key.split("-").map(Number);
   const index = year * 12 + month; // month is 1-based, so this is the next month's 0-based index
   return `${Math.floor(index / 12)}-${String((index % 12) + 1).padStart(2, "0")}`;
@@ -39,6 +41,7 @@ function MoveBalanceForm({ onClose, month, balance }: MoveBalanceModalProps) {
   const [fromMonth, setFromMonth] = useState(month);
   const [toMonth, setToMonth] = useState(nextMonth(month));
   const [amount, setAmount] = useState("");
+  const [moveDate, setMoveDate] = useState(todayIso());
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
   const moveBalance = useMoveBalance();
@@ -62,6 +65,7 @@ function MoveBalanceForm({ onClose, month, balance }: MoveBalanceModalProps) {
         fromMonth,
         toMonth,
         amount: parsed,
+        moveDate,
         note: note.trim() || undefined,
       });
       onClose();
@@ -117,6 +121,20 @@ function MoveBalanceForm({ onClose, month, balance }: MoveBalanceModalProps) {
         <span className="mt-1 block text-xs text-slate-500">
           This leftover money leaves the first month and is added to the second. It
           cannot be more than the first month has left.
+        </span>
+      </label>
+
+      <label className="block">
+        <span className={labelClass}>Date of move</span>
+        <input
+          className={inputClass}
+          type="date"
+          value={moveDate}
+          onChange={(e) => setMoveDate(e.target.value)}
+          required
+        />
+        <span className="mt-1 block text-xs text-slate-500">
+          The day the money actually moved. Both entries show this date.
         </span>
       </label>
 
