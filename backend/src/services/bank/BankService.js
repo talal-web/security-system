@@ -50,8 +50,6 @@ const formatMoney = (cents) =>
     maximumFractionDigits: 2,
   });
 
-const isoDay = (date) => new Date(date).toISOString().slice(0, 10);
-
 /** "YYYY-MM" of a date, in UTC. Matches how BankEntry derives its month. */
 export const monthOfDate = (date) => new Date(date).toISOString().slice(0, 7);
 
@@ -234,12 +232,13 @@ function monthClosingCents(opening, kinds) {
 }
 
 /**
- * Throw if any of the given months would go below zero at any point after the
- * proposed change is applied.
+ * Throw if any of the given months would end below zero after the proposed
+ * change is applied.
  *
- * Each month is replayed on its own, from its opening amount, in date order
- * (money in before money out on the same date). Savings are checked the same
- * way: a month cannot withdraw more than it deposited.
+ * Entry dates are only a record, not an order of events: an entry counts in its
+ * bank month whatever its date. So each month is checked as a whole, from its
+ * opening amount plus everything in the month minus everything out. Savings are
+ * checked the same way: a month cannot withdraw more than it deposited.
  *
  * Pass `proposed` for a create or update, and `excludeEntryId` for an entry
  * that is being replaced or deleted. `months` lists every month the change
@@ -254,7 +253,7 @@ async function assertNoOverdraft({
 }) {
   for (const month of new Set(months)) {
     const query = BankEntry.find(liveEntryMatch(account, { month })).select(
-      "_id kind direction amount entryDate",
+      "_id kind direction amount",
     );
     if (session) query.session(session);
 
@@ -265,51 +264,41 @@ async function assertNoOverdraft({
         (entry) => !excludeEntryId || String(entry._id) !== String(excludeEntryId),
       )
       .map((entry) => ({
-        id: String(entry._id),
         kind: entry.kind,
         direction: entry.direction,
         cents: toCents(entry.amount),
-        date: new Date(entry.entryDate),
       }));
 
     if (proposed && proposed.month === month) {
       events.push({
-        id: "proposed",
         kind: proposed.kind,
         direction: BANK_ENTRY_KINDS[proposed.kind],
         cents: toCents(proposed.amount),
-        date: new Date(proposed.entryDate),
       });
     }
 
-    events.sort((a, b) => {
-      if (a.date - b.date !== 0) return a.date - b.date;
-      if (a.direction !== b.direction) return a.direction === "in" ? -1 : 1;
-      return a.id.localeCompare(b.id);
-    });
-
-    let running = await monthOpeningCents(account, month, session);
+    let balance = await monthOpeningCents(account, month, session);
     let saved = 0;
 
     for (const event of events) {
-      running += event.direction === "in" ? event.cents : -event.cents;
+      balance += event.direction === "in" ? event.cents : -event.cents;
 
       if (event.kind === "savings_deposit") saved += event.cents;
       if (event.kind === "savings_withdrawal") saved -= event.cents;
+    }
 
-      if (running < 0) {
-        throw new ApiError(
-          400,
-          `Insufficient bank balance for ${month}. This would leave the month at ${formatMoney(running)} on ${isoDay(event.date)}.`,
-        );
-      }
+    if (balance < 0) {
+      throw new ApiError(
+        400,
+        `Insufficient bank balance for ${month}. This would leave the month at ${formatMoney(balance)}.`,
+      );
+    }
 
-      if (saved < 0) {
-        throw new ApiError(
-          400,
-          `Not enough saved in ${month}. This withdrawal would take that month's savings below zero on ${isoDay(event.date)}.`,
-        );
-      }
+    if (saved < 0) {
+      throw new ApiError(
+        400,
+        `Not enough saved in ${month}. This withdrawal would take that month's savings below zero.`,
+      );
     }
   }
 }
