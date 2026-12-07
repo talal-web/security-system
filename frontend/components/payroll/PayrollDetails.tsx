@@ -24,6 +24,11 @@ export default function PayrollDetails({ payroll }: { payroll: Payroll }) {
             <h1 className="mt-1 text-xl font-semibold tracking-tight text-slate-900 sm:text-2xl">
               {employee?.name ?? "Employee payroll"}
             </h1>
+            {employee?.fatherName && (
+              <p className="mt-1 text-sm text-slate-500">
+                S/O {employee.fatherName}
+              </p>
+            )}
             {employee && (
               <p className="mt-1 text-sm text-slate-500">
                 {employee.empId} · {employee.designation || "No designation"}

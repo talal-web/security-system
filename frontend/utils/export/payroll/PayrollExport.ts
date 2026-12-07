@@ -32,6 +32,9 @@ const getEmployeeName = (payroll: Payroll) =>
 
 const getEmployeeId = (payroll: Payroll) => getEmployee(payroll)?.empId ?? "";
 
+const getFatherName = (payroll: Payroll) =>
+  getEmployee(payroll)?.fatherName || "-";
+
 const formatDate = (value: string | null | undefined) =>
   value ? new Date(value).toLocaleDateString("en-PK") : "-";
 
@@ -250,7 +253,7 @@ function createOverviewSheet(
 // Column groups shown as a merged banner row above the real headers.
 // Each group's `span` must match the number of columns listed for it below.
 const DETAIL_COLUMN_GROUPS = [
-  { title: "Employee", span: 3 },
+  { title: "Employee", span: 4 },
   { title: "Attendance", span: 3 },
   { title: "Earnings", span: 5 },
   { title: "Deductions", span: 4 },
@@ -259,7 +262,7 @@ const DETAIL_COLUMN_GROUPS = [
   { title: "Payment", span: 2 },
 ] as const;
 
-const NET_SALARY_COLUMN = 16;
+const NET_SALARY_COLUMN = 17;
 
 function createPayrollDetailsSheet(
   workbook: ExcelJS.Workbook,
@@ -270,6 +273,7 @@ function createPayrollDetailsSheet(
   worksheet.columns = [
     { key: "empId", width: 14 },
     { key: "name", width: 24 },
+    { key: "fatherName", width: 24 },
     { key: "designation", width: 20 },
 
     { key: "present", width: 11 },
@@ -300,6 +304,7 @@ function createPayrollDetailsSheet(
   const columnHeaders = [
     "Employee ID",
     "Employee",
+    "Father Name",
     "Designation",
     "Present",
     "Leave",
@@ -353,6 +358,7 @@ function createPayrollDetailsSheet(
     worksheet.addRow({
       empId: getEmployeeId(payroll),
       name: getEmployeeName(payroll),
+      fatherName: getFatherName(payroll),
       designation: employee?.designation ?? "-",
 
       present: payroll.presentDays,
@@ -383,7 +389,7 @@ function createPayrollDetailsSheet(
 
   applyCurrencyFormat(
     worksheet,
-    [7, 8, 9, 10, 11, 12, 13, 14, 15, NET_SALARY_COLUMN],
+    [8, 9, 10, 11, 12, 13, 14, 15, 16, NET_SALARY_COLUMN],
   );
 
   ["present", "leave", "absent"].forEach((key) => {
@@ -415,7 +421,7 @@ function createPayrollDetailsSheet(
   applyBorders(worksheet);
   worksheet.autoFilter = {
     from: "A2",
-    to: `T${worksheet.rowCount}`,
+    to: `U${worksheet.rowCount}`,
   };
 
   return worksheet;
@@ -431,6 +437,7 @@ function createSourcesSheet(workbook: ExcelJS.Workbook, payrolls: Payroll[]) {
   worksheet.columns = [
     { header: "Employee ID", key: "empId", width: 14 },
     { header: "Employee", key: "name", width: 24 },
+    { header: "Father Name", key: "fatherName", width: 24 },
     { header: "Period", key: "period", width: 18 },
     { header: "Type", key: "type", width: 20 },
     { header: "Source ID", key: "source", width: 28 },
@@ -466,6 +473,7 @@ function createSourcesSheet(workbook: ExcelJS.Workbook, payrolls: Payroll[]) {
         worksheet.addRow({
           empId: getEmployeeId(payroll),
           name: getEmployeeName(payroll),
+          fatherName: getFatherName(payroll),
           period,
           type,
           source: item.source,
@@ -475,11 +483,11 @@ function createSourcesSheet(workbook: ExcelJS.Workbook, payrolls: Payroll[]) {
     });
   });
 
-  applyCurrencyFormat(worksheet, [6]);
+  applyCurrencyFormat(worksheet, [7]);
 
   applyZebraStriping(worksheet, 2);
 
-  finishSheet(worksheet, "F");
+  finishSheet(worksheet, "G");
 
   return worksheet;
 }
