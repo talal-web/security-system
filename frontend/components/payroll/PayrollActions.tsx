@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { CheckCircle2, CreditCard } from "lucide-react";
+import { CheckCircle2, CreditCard, Undo2 } from "lucide-react";
+import RevertPayrollPaidDialog from "./RevertPayrollPaidDialog";
 import RecalculatePayrollButton from "./RecalculatePayrollButton";
 import FinalizePayrollDialog from "./FinalizePayrollDialog";
 import MarkPayrollPaidDialog from "./MarkPayrollPaidDialog";
@@ -17,7 +18,27 @@ export default function PayrollActions({
 }) {
   const [finalizeOpen, setFinalizeOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
-  if (!canManage || payroll.status === "paid") return null;
+  const [revertOpen, setRevertOpen] = useState(false);
+  if (!canManage) return null;
+  if (payroll.status === "paid") {
+    return (
+      <>
+        <Button
+          size="sm"
+          variant="danger-soft"
+          onClick={() => setRevertOpen(true)}
+        >
+          <Undo2 />
+          Revert to unpaid
+        </Button>
+        <RevertPayrollPaidDialog
+          open={revertOpen}
+          payrollId={payroll._id}
+          onClose={() => setRevertOpen(false)}
+        />
+      </>
+    );
+  }
   return (
     <>
       <div className="flex flex-wrap gap-2">

@@ -185,6 +185,21 @@ export async function finalizePayroll(
 // MARK PAYROLL AS PAID
 // ============================================================================
 
+export async function revertPayrollToUnpaid(
+  payrollId: string,
+  areaId: string,
+): Promise<PayrollResponse> {
+  try {
+    const res = await api.patch(`/payroll/${payrollId}/revert-paid`, {
+      area: areaId,
+    });
+
+    return res.data;
+  } catch (error) {
+    throw toPayrollApiError(error);
+  }
+}
+
 export async function markPayrollAsPaid(
   payrollId: string,
   paymentData: Omit<MarkPayrollPaidPayload, "payrollId">,

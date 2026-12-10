@@ -937,6 +937,47 @@ export async function recordPayrollSalary({ payroll, userId, session }) {
 }
 
 /**
+ * Remove the salary outflow created by recordPayrollSalary when a payroll is
+ * reverted from paid to finalized. Soft delete + audit log, same as any other
+ * bank delete. Call inside the same transaction as the Payroll write.
+ * Returns the removed entry, or null when the payroll had none (net salary 0).
+ */
+export async function removePayrollSalary({ payroll, userId, session }) {
+  const existing = await BankEntry.findOne({
+    "source.kind": "Payroll",
+    "source.refId": payroll._id,
+    deletedAt: null,
+  }).session(session);
+  if (!existing) return null;
+
+  const account = await ensureAccount(userId, session);
+  const before = snapshotEntry(existing);
+
+  await assertNoOverdraft({
+    account,
+    session,
+    months: [existing.month],
+    excludeEntryId: existing._id,
+    proposed: null,
+  });
+
+  existing.deletedAt = new Date();
+  existing.deletedBy = userId;
+  await existing.save({ session });
+
+  await writeAudit({
+    entityType: "BankEntry",
+    entityId: existing._id,
+    action: "delete",
+    before,
+    userId,
+    session,
+  });
+
+  return existing;
+}
+
+/**
  * Keep the bank outflow for an employee advance in step with the Advance record.
  *
  * Rules:

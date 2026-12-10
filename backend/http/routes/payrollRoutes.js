@@ -12,6 +12,7 @@ import {
   recalculatePayroll,
   finalizePayroll,
   markPayrollAsPaid,
+  revertPayrollToUnpaid,
 } from "../controllers/payrollController.js";
 
 import { authorizeRoles } from "../middlewares/roleMiddleware.js";
@@ -78,5 +79,8 @@ router.patch(
   validate(markPayrollPaidSchema),
   markPayrollAsPaid,
 );
+
+// Revert a paid payroll back to finalized (removes its bank salary entry)
+router.patch("/:id/revert-paid", revertPayrollToUnpaid);
 
 export default router;

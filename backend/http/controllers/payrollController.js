@@ -14,6 +14,7 @@ import {
   generatePayrollForEmployee,
   generatePayrollForMonth,
   markPayrollPaid,
+  revertPayrollPaid,
 } from "../../src/services/payroll/PayrollService.js";
 
 // enforceAreaScope has already validated exactly one area.
@@ -284,6 +285,29 @@ export const markPayrollAsPaid = async (req, res) => {
   res.status(200).json({
     success: true,
     message: "Payroll marked as paid successfully",
+    data: payroll,
+  });
+};
+
+/**
+ * PATCH /api/payroll/:id/revert-paid
+ */
+export const revertPayrollToUnpaid = async (req, res) => {
+  const { id } = req.params;
+
+  if (!mongoose.isValidObjectId(id)) {
+    throw new ApiError(400, "Invalid payroll ID");
+  }
+
+  const payroll = await revertPayrollPaid({
+    payrollId: id,
+    userId: req.user.id,
+    areaScope: req.areaScope,
+  });
+
+  res.status(200).json({
+    success: true,
+    message: "Payroll reverted to unpaid successfully",
     data: payroll,
   });
 };

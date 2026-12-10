@@ -9,6 +9,7 @@ import {
   getPayrollById,
   getPayrolls,
   markPayrollAsPaid,
+  revertPayrollToUnpaid,
   recalculateMonthlyPayroll,
   recalculatePayroll,
 } from "@/services/payroll.service";
@@ -250,6 +251,42 @@ export function useFinalizePayroll() {
 // ============================================================================
 // MARK PAYROLL AS PAID
 // ============================================================================
+
+export function useRevertPayrollToUnpaid() {
+  const queryClient = useQueryClient();
+  const { selectedAreaId } = useSelectedArea();
+
+  return useMutation({
+    mutationFn: (payrollId: string) => {
+      if (!selectedAreaId) throw new Error("No area is selected.");
+      return revertPayrollToUnpaid(payrollId, selectedAreaId);
+    },
+
+    onSuccess: (response) => {
+      queryClient.invalidateQueries({
+        queryKey: payrollKeys.area(selectedAreaId!),
+      });
+
+      queryClient.invalidateQueries({
+        queryKey: payrollKeys.detail(selectedAreaId!, response.data._id),
+      });
+
+      const employee = response.data.employee;
+
+      if (employee) {
+        const employeeId =
+          typeof employee === "string" ? employee : employee._id;
+
+        queryClient.invalidateQueries({
+          queryKey: payrollKeys.employee(selectedAreaId!, employeeId),
+        });
+      }
+
+      // The salary entry was removed from the bank, so refresh bank data too.
+      queryClient.invalidateQueries({ queryKey: ["bank"] });
+    },
+  });
+}
 
 export function useMarkPayrollAsPaid() {
   const queryClient = useQueryClient();

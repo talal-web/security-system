@@ -13,6 +13,7 @@ import ApiError from "../../utils/ApiError.js";
 import {
   runInTransaction,
   recordPayrollSalary,
+  removePayrollSalary,
 } from "../bank/BankService.js";
 
 import { getSalaryForPayrollMonth } from "./PayrollSalaryLookupService.js";
@@ -1023,6 +1024,33 @@ export async function markPayrollPaid({
     await payroll.save({ session });
 
     await recordPayrollSalary({ payroll, userId, session });
+
+    return payroll;
+  });
+}
+
+// ============================================================================
+// REVERT PAID PAYROLL BACK TO FINALIZED
+// ============================================================================
+
+export async function revertPayrollPaid({ payrollId, userId, areaScope = {} }) {
+  // The status change and the bank salary entry removal commit together.
+  return runInTransaction(async (session) => {
+    const payroll = await findPayrollInScope(payrollId, areaScope, session);
+
+    if (payroll.status !== "paid") {
+      throw new ApiError(400, "Only paid payroll can be reverted to unpaid");
+    }
+
+    await removePayrollSalary({ payroll, userId, session });
+
+    payroll.status = "finalized";
+    payroll.paidAt = null;
+    payroll.paidBy = null;
+    payroll.paymentMethod = null;
+    payroll.paymentReference = "";
+
+    await payroll.save({ session });
 
     return payroll;
   });
